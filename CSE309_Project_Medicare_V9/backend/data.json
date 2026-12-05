@@ -1,0 +1,398 @@
+{
+  "users": [
+    {
+      "username": "patient",
+      "role": "patient",
+      "fullName": "Demo Patient",
+      "id": "1dd2d6dc-1583-4719-9465-d6c5f329e723",
+      "password": "ab9fdc886b6925cea5a2efc47a9f4885:6901f192c120264534d7eb35fc48688f790faa2d2124eebdd506801ebfdd0e8e78dd86190716d08c4650039ebd3ec6ce3ea73279dfcb4139727efb17c29a1ba1",
+      "phone": "01700000000",
+      "email": "patient@example.test",
+      "mrn": "MRN-001"
+    },
+    {
+      "username": "receptionist",
+      "role": "receptionist",
+      "fullName": "Demo Receptionist",
+      "id": "6a04d51d-0ae0-4429-bacb-45cd64bedb2f",
+      "password": "b399c21fee4650ceb584b30e27efc90d:80fe5723486ccc2f48e98018b7baa97544a4f0a39e8bed9a628a6e86de8dd62e7884b2e4993f826851521cf76761d7d539e4925195eee5bb1319dfc2e1f3d1b5"
+    },
+    {
+      "username": "sarah",
+      "role": "doctor",
+      "fullName": "Dr. Sarah Ahmed",
+      "id": "dce81e94-ae64-4f48-ba22-fa54ae4c39f8",
+      "password": "a4cf3c78c7e178d035bbb44355085f0e:0317608495d802bb26ae0ef53e78b1c23856f11449b57d9207b34fa05ade1fd4f97569d5148088e18918bf926dfc9d30c3720badabc2b3d623a15d2cee4a86ea",
+      "doctorId": "DOC-001"
+    },
+    {
+      "username": "rahman",
+      "role": "doctor",
+      "fullName": "Dr. Rahman",
+      "id": "dec1d9a2-ab5f-4be1-be80-3e4be2ccaab9",
+      "password": "34c674f786016d8f523052077b3cfc03:3f845e82ea7ccd73418234750663d27d486ce779f8362f4b410b314c8f8d31a0f970d75ad886e4b3c88d7e8610ce283deb91c8f74ebe809833c9ce9ffbb53fe8",
+      "doctorId": "DOC-002"
+    },
+    {
+      "username": "hasan",
+      "role": "doctor",
+      "fullName": "Dr. Hasan",
+      "id": "6bc076f6-4316-41d6-b57f-04551502102b",
+      "password": "d01840e8692c2caf3b01efc96b7ba55c:ad0c205a7940832724923a08fcd7d59f9077d72a80548413d47a90bc5e4e3954fa7911dc531647e5116f9ece3f3f9ed63840e2d370611a29d726cdf686741b96",
+      "doctorId": "DOC-003"
+    },
+    {
+      "username": "nusrat",
+      "role": "doctor",
+      "fullName": "Dr. Nusrat Khan",
+      "id": "c0faf58d-8b5c-465d-b6c3-4a719009270b",
+      "password": "261b7afc10e8fefac9599d212f01a372:02009a62b1369aa3de26b6bbe8e399481d0a95e4208fb7b7278a9cdcca473514d8ad20120ad420f7a10a23512604f0be03f70012d3b575235096a2be5840c35f",
+      "doctorId": "DOC-004"
+    },
+    {
+      "username": "admin",
+      "role": "admin",
+      "fullName": "Demo Administrator",
+      "id": "0ce5827d-bf4d-4169-b263-b3496f589be1",
+      "password": "6bbc539712f6dd6190b0102f6a637a47:04a0961bc969b1a6e65779b09f5d153e5e685daa898edd0b5c27f71cd26f69e33a036cd87eb2e99082f482c24843bd78c4df4c54eeead83503f931ea141dd52a"
+    }
+  ],
+  "visits": [
+    {
+      "uniqueId": "DEMO-DOC-001-0",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-001",
+      "doctorName": "Dr. Sarah Ahmed",
+      "department": "Medicine",
+      "date": "2026-12-06",
+      "startTime": "09:00",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-001-0",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-001-1",
+      "name": "Sample Patient A",
+      "patientAccount": "",
+      "doctorId": "DOC-001",
+      "doctorName": "Dr. Sarah Ahmed",
+      "department": "Medicine",
+      "date": "2026-12-06",
+      "startTime": "09:30",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-001-1",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-001-2",
+      "name": "Sample Patient B",
+      "patientAccount": "",
+      "doctorId": "DOC-001",
+      "doctorName": "Dr. Sarah Ahmed",
+      "department": "Medicine",
+      "date": "2026-12-05",
+      "startTime": "10:00",
+      "status": "Completed",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-001-2",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid",
+      "diagnosis": [
+        "Demo consultation completed"
+      ],
+      "prescriptionDate": "2026-12-05",
+      "prescribedBy": "Dr. Sarah Ahmed"
+    },
+    {
+      "uniqueId": "DEMO-DOC-002-0",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-002",
+      "doctorName": "Dr. Rahman",
+      "department": "Cardiology",
+      "date": "2026-12-06",
+      "startTime": "09:00",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-002-0",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-002-1",
+      "name": "Sample Patient A",
+      "patientAccount": "",
+      "doctorId": "DOC-002",
+      "doctorName": "Dr. Rahman",
+      "department": "Cardiology",
+      "date": "2026-12-06",
+      "startTime": "09:30",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-002-1",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-002-2",
+      "name": "Sample Patient B",
+      "patientAccount": "",
+      "doctorId": "DOC-002",
+      "doctorName": "Dr. Rahman",
+      "department": "Cardiology",
+      "date": "2026-12-05",
+      "startTime": "10:00",
+      "status": "Completed",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-002-2",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid",
+      "diagnosis": [
+        "Demo consultation completed"
+      ],
+      "prescriptionDate": "2026-12-05",
+      "prescribedBy": "Dr. Rahman"
+    },
+    {
+      "uniqueId": "DEMO-DOC-003-0",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-003",
+      "doctorName": "Dr. Hasan",
+      "department": "Pediatrics",
+      "date": "2026-12-06",
+      "startTime": "09:00",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-003-0",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-003-1",
+      "name": "Sample Patient A",
+      "patientAccount": "",
+      "doctorId": "DOC-003",
+      "doctorName": "Dr. Hasan",
+      "department": "Pediatrics",
+      "date": "2026-12-06",
+      "startTime": "09:30",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-003-1",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-003-2",
+      "name": "Sample Patient B",
+      "patientAccount": "",
+      "doctorId": "DOC-003",
+      "doctorName": "Dr. Hasan",
+      "department": "Pediatrics",
+      "date": "2026-12-05",
+      "startTime": "10:00",
+      "status": "Completed",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-003-2",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid",
+      "diagnosis": [
+        "Demo consultation completed"
+      ],
+      "prescriptionDate": "2026-12-05",
+      "prescribedBy": "Dr. Hasan"
+    },
+    {
+      "uniqueId": "DEMO-DOC-004-0",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-004",
+      "doctorName": "Dr. Nusrat Khan",
+      "department": "Medicine",
+      "date": "2026-12-06",
+      "startTime": "09:00",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-004-0",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-004-1",
+      "name": "Sample Patient A",
+      "patientAccount": "",
+      "doctorId": "DOC-004",
+      "doctorName": "Dr. Nusrat Khan",
+      "department": "Medicine",
+      "date": "2026-12-06",
+      "startTime": "09:30",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-004-1",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid"
+    },
+    {
+      "uniqueId": "DEMO-DOC-004-2",
+      "name": "Sample Patient B",
+      "patientAccount": "",
+      "doctorId": "DOC-004",
+      "doctorName": "Dr. Nusrat Khan",
+      "department": "Medicine",
+      "date": "2026-12-05",
+      "startTime": "10:00",
+      "status": "Completed",
+      "consultationMode": "telemedicine",
+      "room_code": "ROOM-DEMO-DOC-004-2",
+      "complaints": "Fictional consultation example",
+      "paymentStatus": "Unpaid",
+      "diagnosis": [
+        "Demo consultation completed"
+      ],
+      "prescriptionDate": "2026-12-05",
+      "prescribedBy": "Dr. Nusrat Khan"
+    },
+    {
+      "uniqueId": "DEMO-RX",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-001",
+      "doctorName": "Dr. Sarah Ahmed",
+      "date": "2026-12-04",
+      "status": "Completed",
+      "prescribedBy": "Dr. Sarah Ahmed",
+      "prescriptionDate": "2026-12-04",
+      "diagnosis": [
+        "Fictional record"
+      ],
+      "prescribedMedicines": [
+        {
+          "name": "Demo medicine (not a real medication)",
+          "dosage": "Example only"
+        }
+      ]
+    },
+    {
+      "uniqueId": "958b0619-389b-4de0-bc1a-0a5caeb6b4d2",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-001",
+      "doctorName": "Dr. Sarah Ahmed",
+      "department": "Medicine",
+      "date": "2026-12-06",
+      "startTime": "16:00",
+      "status": "Confirmed",
+      "consultationMode": "telemedicine",
+      "room_code": "MED-958b0619",
+      "complaints": "no",
+      "amount": 500,
+      "paymentStatus": "Paid",
+      "paymentMode": "Demo",
+      "paymentMethod": "Demo bKash",
+      "transactionId": "TEST-5797c6a6-4da",
+      "paidAt": "2026-12-05T15:00:34.971Z"
+    }
+  ],
+  "health": {
+    "1dd2d6dc-1583-4719-9465-d6c5f329e723": []
+  },
+  "reminders": {},
+  "schedules": {},
+  "sharing": {
+    "1dd2d6dc-1583-4719-9465-d6c5f329e723": false
+  },
+  "availability": {},
+  "notices": {
+    "1dd2d6dc-1583-4719-9465-d6c5f329e723": [
+      {
+        "id": "00acaeeb-45da-4575-af72-02bcf03cb48e",
+        "text": "Telemedicine appointment confirmed after successful demo checkout",
+        "at": "2026-12-05T15:00:34.973Z",
+        "read": false
+      }
+    ]
+  },
+  "paymentIntents": [
+    {
+      "id": "e9d1b480-f220-40ac-82bf-0d9b152ee76f",
+      "patientId": "1dd2d6dc-1583-4719-9465-d6c5f329e723",
+      "doctorId": "DOC-001",
+      "date": "2026-12-06",
+      "startTime": "10:30",
+      "complaints": "n",
+      "method": "Demo bKash",
+      "providerId": "demo-bkash",
+      "amount": 500,
+      "status": "Expired",
+      "createdAt": "2026-12-05T14:46:51.336Z",
+      "expiresAt": 1796482611336
+    },
+    {
+      "id": "98a71163-91c6-4aa8-8185-c61f664a2f74",
+      "patientId": "1dd2d6dc-1583-4719-9465-d6c5f329e723",
+      "doctorId": "DOC-001",
+      "date": "2026-12-06",
+      "startTime": "16:00",
+      "complaints": "no",
+      "method": "Demo bKash",
+      "providerId": "demo-bkash",
+      "mode": "demo",
+      "amount": 500,
+      "status": "Paid",
+      "createdAt": "2026-12-05T15:00:32.785Z",
+      "expiresAt": 1796518832784,
+      "visitId": "958b0619-389b-4de0-bc1a-0a5caeb6b4d2",
+      "transactionId": "TEST-5797c6a6-4da",
+      "paidAt": "2026-12-05T15:00:34.971Z"
+    }
+  ],
+  "demoSeedV3": true,
+  "doctors": [
+    {
+      "id": "DOC-001",
+      "full_name": "Dr. Sarah Ahmed",
+      "department_name": "Medicine",
+      "username": "sarah",
+      "specialty": "Medicine",
+      "qualification": "MBBS",
+      "experience_years": 5,
+      "consultationFee": 500
+    },
+    {
+      "id": "DOC-002",
+      "full_name": "Dr. Rahman",
+      "department_name": "Cardiology",
+      "username": "rahman",
+      "specialty": "Cardiology",
+      "qualification": "MBBS",
+      "experience_years": 5,
+      "consultationFee": 800
+    },
+    {
+      "id": "DOC-003",
+      "full_name": "Dr. Hasan",
+      "department_name": "Pediatrics",
+      "username": "hasan",
+      "specialty": "Pediatrics",
+      "qualification": "MBBS",
+      "experience_years": 5,
+      "consultationFee": 500
+    },
+    {
+      "id": "DOC-004",
+      "full_name": "Dr. Nusrat Khan",
+      "department_name": "Medicine",
+      "username": "nusrat",
+      "specialty": "Medicine",
+      "qualification": "MBBS",
+      "experience_years": 5,
+      "consultationFee": 500
+    }
+  ]
+}

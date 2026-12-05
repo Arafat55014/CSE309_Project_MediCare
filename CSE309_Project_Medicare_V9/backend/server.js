@@ -1,0 +1,218 @@
+const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+const {loadProjectEnv}=require('./env');
+const {createStorage}=require('./storage');
+loadProjectEnv();
+const root=path.resolve(__dirname,'../frontend'), file=path.resolve(process.env.DATA_FILE||path.join(__dirname,'data.json'));
+const storage=createStorage({env:process.env,localFile:file});
+let doctors=[['DOC-001','Dr. Sarah Ahmed','Medicine','sarah'],['DOC-002','Dr. Rahman','Cardiology','rahman'],['DOC-003','Dr. Hasan','Pediatrics','hasan'],['DOC-004','Dr. Nusrat Khan','Medicine','nusrat']].map(([id,full_name,department_name,username])=>({id,full_name,department_name,username,specialty:department_name,qualification:'MBBS',experience_years:5,consultationFee:department_name==='Cardiology'?800:500}));
+function hash(p,s=crypto.randomBytes(16).toString('hex')){return s+':'+crypto.scryptSync(p,s,64).toString('hex')}
+function account(username,role,fullName,extra={}){return {username,role,fullName,id:crypto.randomUUID(),password:hash('Demo123!'),...extra}}
+const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],health:{},reminders:{}};
+let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
+function persist(){const snapshot=JSON.parse(JSON.stringify(db));const write=saveQueue.then(()=>{if(saveFailure)throw saveFailure;return storage.save(snapshot)}).catch(error=>{saveFailure||=error;throw error});saveQueue=write.catch(()=>{});return write}
+async function flushPersistence(){await saveQueue;if(saveFailure)throw saveFailure}
+const day=(n=0)=>new Date(Date.now()+6*3600000+n*86400000).toISOString().slice(0,10);
+const slots=['09:00','09:30','10:00','10:30','11:00','11:30','14:00','14:30','15:00','15:30','16:00'];
+function verifiedTelemedicinePayment(visit){return visit.consultationMode!=='telemedicine'||db.paymentIntents.some(intent=>intent.visitId===visit.uniqueId&&intent.status==='Paid'&&!!intent.transactionId&&intent.transactionId===visit.transactionId&&['demo','sandbox',undefined].includes(intent.mode)&&['demo-bkash','demo-nagad','bkash'].includes(intent.providerId));}
+async function initializeDatabase(){
+ db=await storage.load(initialDb);
+ db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.sessions ||= {};
+ if(!db.demoSeedV3){const patient=db.users.find(u=>u.username==='patient');for(const d of doctors){for(const [i,name] of ['Demo Patient','Sample Patient A','Sample Patient B'].entries()){const id='DEMO-'+d.id+'-'+i;db.visits.push({uniqueId:id,name,patientAccount:i===0?'patient':'',doctorId:d.id,doctorName:d.full_name,department:d.department_name,date:day(i===2?0:1),startTime:slots[i],status:i===2?'Completed':i===0?'Confirmed':'Waiting',consultationMode:'telemedicine',room_code:'ROOM-'+id,complaints:'Fictional consultation example',paymentStatus:'Unpaid',...(i===2?{diagnosis:['Demo consultation completed'],prescriptionDate:day(),prescribedBy:d.full_name}: {})});}}if(patient)db.visits.push({uniqueId:'DEMO-RX',name:patient.fullName,patientAccount:'patient',doctorId:doctors[0].id,doctorName:doctors[0].full_name,date:day(-1),status:'Completed',prescribedBy:doctors[0].full_name,prescriptionDate:day(-1),diagnosis:['Fictional record'],prescribedMedicines:[{name:'Demo medicine (not a real medication)',dosage:'Example only'}]});db.demoSeedV3=true;}
+ db.doctors ||= doctors;doctors=db.doctors;if(!db.users.some(x=>x.role==='admin'))db.users.push(account('admin','admin','Demo Administrator'));
+ sessions=new Map(Object.entries(db.sessions));for(const [token,session] of sessions)if(!session||session.expires<=Date.now())sessions.delete(token);db.sessions=Object.fromEntries(sessions);
+ for(const visit of db.visits)if(visit.consultationMode==='telemedicine'&&visit.status==='Confirmed'&&!verifiedTelemedicinePayment(visit))visit.status='Waiting';
+ await persist();await flushPersistence();
+}
+const publicUser=({password,...u})=>({...u,patientId:u.role==='patient'?u.id:null});
+function login(u){const token=crypto.randomBytes(32).toString('hex');sessions.set(token,{id:u.id,expires:Date.now()+8*3600000});db.sessions=Object.fromEntries(sessions);persist();return {token,user:publicUser(u)}}
+const fail=(status,message)=>{throw Object.assign(Error(message),{status})};
+function enrich(v,u){const x=db.users.find(p=>p.username===v.patientAccount);let out={...v};if(x&&u.role==='doctor'){for(const k of ['age','gender','phone','bloodGroup','allergies'])out[k]=x[k]??null;}if(u.role==='patient'&&v.prescriptionState==='Draft'){for(const k of ['diagnosis','prescribedMedicines','prescriptionComplaints','tests','advices','followup','prescribedBy','prescriptionDate'])delete out[k];}return out;}
+function notify(v,text){const patient=db.users.find(x=>x.username===v.patientAccount);if(patient)(db.notices[patient.id]||=[]).push({id:crypto.randomUUID(),text,at:new Date().toISOString(),read:false});}
+const owns=(v,u)=>v.patientAccount===u.username; const visible=(v,u)=>u.role==='receptionist'||(u.role==='doctor'?v.doctorId===u.doctorId:u.role==='patient'&&owns(v,u));
+const escape=s=>typeof s==='string'?s.replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c])):s;
+const clean=v=>v;
+const {validDate,validReminder,phoneKey,passwordMatches,profileFields}=require('./validation');
+const {getPaymentAdapter,createBkashAdapter}=require('./payment-adapters');
+const {matchesBkashPayment,isVerifiedBkashPayment}=require('./payment-verification');
+const bkash=createBkashAdapter();
+const attempts=new Map();
+async function body(req){let s='';for await(const c of req){s+=c;if(s.length>1e6)fail(413,'Request too large')}try{const x=s?JSON.parse(s):{};if(!x||typeof x!=='object')fail(400,'JSON object or array required');return x}catch{fail(400,'Invalid JSON')}}
+function validSlot(date,time,doctorId,ignore,ignorePayment){return validDate(date)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time||'')&&Date.parse(date+'T'+time+':00+06:00')>Date.now()&&(db.schedules[doctorId]?.[date]||slots).includes(time)&&db.availability[doctorId]!=='Unavailable'&&!db.visits.some(v=>v.uniqueId!==ignore&&v.doctorId===doctorId&&v.date===date&&v.startTime===time&&v.status!=='Cancelled')&&!db.paymentIntents.some(intent=>intent.id!==ignorePayment&&intent.status==='Pending'&&intent.expiresAt>Date.now()&&intent.doctorId===doctorId&&intent.date===date&&intent.startTime===time)}
+async function api(req,url){const p=url.pathname.slice(4), m=req.method,b=['POST','PUT','PATCH'].includes(m)?await body(req):{};if(p==='/bkash/callback'&&m==='GET')return handleBkashCallback(url);
+if(p==='/auth/login'&&m==='POST'){const ident=String(b.identifier||b.username||'').toLowerCase();const key=req.socket.remoteAddress+'|'+ident;const a=attempts.get(key);if(a&&a.until>Date.now()&&a.count>=10)fail(429,'Too many attempts; try later');const u=db.users.find(x=>[x.username,x.email,x.phone].includes(ident)&&(!b.role||x.role===b.role));if(!u||!passwordMatches(b.password,u.password,hash)){attempts.set(key,{count:a&&a.until>Date.now()?a.count+1:1,until:Date.now()+60000});fail(401,'Invalid login')}attempts.delete(key);return login(u)}
+if(p==='/auth/signup'&&m==='POST'){if(typeof b.fullName!=='string'||!b.fullName.trim()||typeof b.email!=='string'||!/^\S+@\S+\.\S+$/.test(b.email)||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Name, email and password (8 characters) required');const email=String(b.email).toLowerCase();if(db.users.some(u=>u.email===email||u.username===email||(phoneKey(b.phone)&&phoneKey(u.phone)===phoneKey(b.phone))))fail(409,'Account exists');const u=account(email,'patient',String(b.fullName),{...profileFields(b,'patient'),email,phone:phoneKey(b.phone),mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)});db.users.push(u);persist();return login(u)}
+const token=(req.headers.authorization||'').replace(/^Bearer /,'');const session=sessions.get(token),u=session&&session.expires>Date.now()&&db.users.find(x=>x.id===session.id);if(!u)fail(401,'Please sign in');
+
+if(p==='/v4/schedule'&&u.role==='doctor'){
+ const date=m==='GET'?url.searchParams.get('date'):b.date;
+ if(!validDate(date))fail(400,'Choose date');
+ if(m==='GET')return {times:db.schedules[u.doctorId]?.[date]||slots,all:slots};
+ if(m==='PUT'){if(!Array.isArray(b.times)||b.times.some(t=>!slots.includes(t)))fail(400,'Invalid times');if(db.visits.some(v=>v.doctorId===u.doctorId&&v.date===date&&!['Cancelled','Completed'].includes(v.status)&&!b.times.includes(v.startTime))||db.paymentIntents.some(x=>x.doctorId===u.doctorId&&x.date===date&&x.status==='Pending'&&x.expiresAt>Date.now()&&!b.times.includes(x.startTime)))fail(409,'Keep existing booked or pending-payment slots');(db.schedules[u.doctorId]||={})[date]=[...new Set(b.times)];persist();return {ok:true}}
+}
+if(p==='/v4/share'&&u.role==='patient'){if(m==='PUT'){db.sharing[u.id]=b.enabled===true;persist()}return {enabled:!!db.sharing[u.id]}}
+if(p==='/v6/register'&&m==='POST'){if(u.role!=='receptionist')fail(403,'Receptionist access required');const name=String(b.fullName||'').trim(),phone=String(b.phone||'').trim(),email=String(b.email||'').trim().toLowerCase();if(!name||name.length>100||!/^01[0-9]{9}$/.test(phone)||!/^\S+@\S+\.\S+$/.test(email)||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Valid name, phone, email and password required');if(db.users.some(x=>x.email===email||x.username===email||phoneKey(x.phone)===phoneKey(phone)))fail(409,'Patient already registered');const patient=account(email,'patient',name,{...profileFields(b,'patient'),email,phone,mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)});db.users.push(patient);persist();return {id:patient.id,fullName:patient.fullName,mrn:patient.mrn};}
+if(p==='/v4/patients'&&u.role==='receptionist'&&m==='GET')return db.users.filter(x=>x.role==='patient').map(({id,username,fullName,phone})=>({id,username,fullName,phone}));
+if(p==='/v4/queue'&&u.role==='receptionist'&&m==='POST'){const patient=db.users.find(x=>x.role==='patient'&&x.id===b.patientId),d=doctors.find(x=>x.id===b.doctorId);if(!patient||!d||!slots.includes(b.startTime)||!validSlot(b.date,b.startTime,d.id))fail(400,'Select patient and available slot');const id=crypto.randomUUID();const v={uniqueId:id,name:patient.fullName,patientAccount:patient.username,doctorId:d.id,doctorName:d.full_name,date:b.date,startTime:b.startTime,status:'Waiting',consultationMode:'in-person',paymentStatus:'Unpaid',room_code:'MED-'+id.slice(0,8)};db.visits.push(v);persist();return v;}
+if(p.startsWith('/v4/visit/') ){const v=db.visits.find(x=>x.uniqueId===p.split('/')[3]);if(!v||!visible(v,u))fail(404,'Visit not found');const patient=db.users.find(x=>x.role==='patient'&&x.username===v.patientAccount);if(m==='GET'){return {visit:enrich(v,u),history:u.role==='doctor'&&patient?db.visits.filter(x=>owns(x,patient)&& (x.doctorId===u.doctorId||db.sharing[patient.id])):[],health:u.role==='doctor'&&patient&&db.sharing[patient.id]?db.health[patient.id]||[]:[]}}
+ if(m==='PATCH'){if(u.role==='patient')fail(403,'Staff only');if(b.action==='payment'&&u.role==='receptionist'){if(v.consultationMode==='telemedicine'||v.paymentMode==='Demo'||v.paymentMode==='bKash Sandbox')fail(409,'Telemedicine payment must use checkout');const amount=Number(b.amount);if(!Number.isFinite(amount)||amount<0||amount>1000000)fail(400,'Invalid amount');v.invoiceNumber||='INV-'+v.uniqueId;v.amount=amount;v.paymentStatus=b.paid?'Paid':'Unpaid';}else if(b.action==='start'&&['Confirmed','Waiting'].includes(v.status)){if(!verifiedTelemedicinePayment(v))fail(409,'Verified payment is required before starting telemedicine');v.status='In-Consultation';}else if(b.action==='complete'&&u.role==='doctor'&&v.status==='In-Consultation'){v.status='Completed';v.consultationNotes=clean(String(b.notes||'').slice(0,3000));}else if(b.action==='notes'&&u.role==='doctor'){v.consultationNotes=clean(String(b.notes||'').slice(0,3000));}else fail(400,'Invalid action');persist();return v;}}
+if(p==='/v4/import'&&u.role==='patient'&&m==='POST'){
+ const v=db.visits.find(x=>x.uniqueId===b.visitId&&owns(x,u)),med=v?.prescribedMedicines?.[b.index];
+ if(!med||v.prescriptionState==='Draft'||b.confirm!==true)fail(400,'Select a prescription medicine and confirm');
+ if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time||'')||!validDate(b.startDate)||!validDate(b.endDate)||b.endDate<b.startDate)fail(400,'Valid schedule required');
+ const rows=db.reminders[u.id]||=[];
+ if(rows.some(r=>r.sourceVisit===v.uniqueId&&r.sourceIndex===b.index&&r.time===b.time))fail(409,'Already imported');
+ rows.push({id:Date.now(),name:med.name,dosage:med.dosage||'Follow prescription',instruction:med.timing||'',time:b.time,startDate:b.startDate,endDate:b.endDate,takenDates:[],lastNotified:'',sourceVisit:v.uniqueId,sourceIndex:b.index});
+ persist();
+ return {ok:true};
+}
+
+if(p==='/auth/logout'){sessions.delete(token);db.sessions=Object.fromEntries(sessions);persist();return {ok:true}}
+if(p==='/v8/admin'&&u.role!=='admin')fail(403,'Administrator access required');if(p==='/v8/admin'&&u.role==='admin'){if(m==='GET')return {doctors,patients:db.users.filter(x=>x.role==='patient').length,visits:db.visits.length,collection:db.visits.filter(x=>x.paymentStatus==='Paid').reduce((a,x)=>a+Number(x.amount||0),0)};if(m==='POST'){const name=String(b.name||'').trim(),specialty=String(b.specialty||'').trim(),username=String(b.username||'').trim().toLowerCase(),fee=Number(b.fee);if(!name||!specialty||!username||!Number.isFinite(fee)||fee<0||db.users.some(x=>x.username===username))fail(400,'Invalid doctor');const d={id:crypto.randomUUID(),full_name:name,department_name:specialty,specialty,username,consultationFee:fee};doctors.push(d);db.users.push(account(username,'doctor',name,{doctorId:d.id}));persist();return d;}if(m==='PATCH'){const d=doctors.find(x=>x.id===b.id),fee=Number(b.fee);if(!d||!Number.isFinite(fee)||fee<0)fail(400,'Invalid fee');d.consultationFee=fee;persist();return d;}}
+if(p==='/doctors'&&m==='GET')return {doctors:doctors.map(d=>({...d,availability:db.availability[d.id]||'Available'}))};
+if(p==='/slots'&&m==='GET'){const id=url.searchParams.get('doctorId'),date=url.searchParams.get('date');if(!doctors.some(d=>d.id===id))fail(400,'Unknown doctor');return {slots:slots.map(time=>({time,available:validSlot(date,time,id)}))};}
+if(p==='/profile'&&m==='GET')return publicUser(u);
+if(p==='/profile'&&m==='PATCH'){if(b.phone&&db.users.some(x=>x.id!==u.id&&phoneKey(x.phone)===phoneKey(b.phone)))fail(409,'Phone already registered');Object.assign(u,profileFields(b,u.role));persist();return publicUser(u)}
+if(p==='/v8/password'&&m==='PUT'){if(!passwordMatches(b.current,u.password,hash)||typeof b.next!=='string'||b.next.length<8||b.next.length>128)fail(400,'Check current password and new password length');u.password=hash(b.next);for(const [k,x] of sessions)if(x.id===u.id&&k!==token)sessions.delete(k);db.sessions=Object.fromEntries(sessions);persist();return {ok:true};}
+if(p==='/v8/notices'){const rows=db.notices[u.id]||=[];if(m==='PUT'){rows.forEach(x=>x.read=true);persist()}return rows;}
+if(p==='/v8/patient'&&m==='GET'&&u.role==='doctor'){
+ const v=db.visits.find(x=>x.uniqueId===url.searchParams.get('visit')&&visible(x,u));
+ if(!v)fail(404,'Visit not found');
+ const patient=db.users.find(x=>x.role==='patient'&&x.username===v.patientAccount);
+ return patient?Object.fromEntries(['id','mrn','fullName','age','gender','bloodGroup','allergies','phone'].map(k=>[k,patient[k]??null])):{};
+}
+if(p==='/v8/catalog'&&u.role==='doctor'){db.catalogs||={};if(m==='PUT'){if(!b.groups||typeof b.groups!=='object'||JSON.stringify(b.groups).length>50000)fail(400,'Invalid catalog');db.catalogs[u.id]=b.groups;persist()}return db.catalogs[u.id]||{};}
+if(p==='/v8/chat'){const v=db.visits.find(x=>x.uniqueId===(m==='GET'?url.searchParams.get('visit'):b.visitId)&&visible(x,u));if(!v||!['doctor','patient'].includes(u.role)||!['Confirmed','In-Consultation'].includes(v.status))fail(403,'Session closed');db.chats||={};const rows=db.chats[v.uniqueId]||=[];if(m==='POST'){const text=String(b.text||'').trim();if(!text||text.length>1000)fail(400,'Enter message');rows.push({text,sender:u.fullName,at:new Date().toISOString()});persist()}return rows;}
+
+if(p==='/availability'&&m==='PUT'&&u.role==='doctor'){if(!['Available','Unavailable'].includes(b.status))fail(400,'Invalid availability');if(b.status==='Unavailable'&&db.paymentIntents.some(x=>x.doctorId===u.doctorId&&x.status==='Pending'&&x.expiresAt>Date.now()))fail(409,'Pending-payment slots must finish or expire before changing availability');db.availability[u.doctorId]=b.status;persist();return {ok:true}}
+if(p==='/overview'&&m==='GET'){const visits=db.visits.filter(v=>visible(v,u)).map(v=>enrich(v,u));return {visits,health:u.role==='patient'?db.health[u.id]||[]:[],reminders:u.role==='patient'?db.reminders[u.id]||[]:[],availability:db.availability[u.doctorId]||'Available'}}
+if(p.startsWith('/appointments/')&&m==='PATCH'){const v=db.visits.find(v=>v.uniqueId===p.split('/')[2]);if(!v||!visible(v,u))fail(404,'Appointment not found');if(!['Waiting','Confirmed'].includes(v.status))fail(409,'Appointment cannot be changed');if(b.action==='cancel'){v.status='Cancelled';if(v.paymentMode==='Demo'&&v.paymentStatus==='Paid'){v.paymentStatus='Demo refunded';const intent=db.paymentIntents.find(x=>x.visitId===v.uniqueId);if(intent)intent.status='Refunded';}}else if(b.action==='confirm'&&u.role!=='patient'){if(!verifiedTelemedicinePayment(v))fail(409,'Verified payment is required before confirming telemedicine');v.status='Confirmed';}else if(b.action==='reschedule'&&u.role==='patient'){if(!slots.includes(b.startTime)||!validSlot(b.date,b.startTime,v.doctorId,v.uniqueId))fail(400,'Invalid or unavailable slot');v.date=b.date;v.startTime=b.startTime;v.status='Waiting'}else fail(400,'Invalid action');notify(v,'Appointment '+b.action);persist();return v}
+
+if(p==='/clinic/visits'){if(m==='GET')return db.visits.filter(v=>visible(v,u)).map(v=>enrich(v,u));if(m==='PUT'){if(!Array.isArray(b))fail(400,'Expected visit list');for(const raw of b){if(!raw?.uniqueId)continue;if(!raw||typeof raw!=='object')continue;const v=clean(raw),old=db.visits.find(x=>x.uniqueId===v.uniqueId);if(old){if(!visible(old,u)||u.role==='patient')continue;if(u.role==='doctor'){if(v.prescribedMedicines!==undefined&&(!Array.isArray(v.prescribedMedicines)||v.prescribedMedicines.length>100||v.prescribedMedicines.some(x=>!x||typeof x.name!=='string'||['dosage','timing','duration'].some(k=>x[k]!==undefined&&typeof x[k]!=='string'))))fail(400,'Invalid prescription medicines');for(const k of ['diagnosis','tests','advices','prescriptionComplaints'])if(v[k]!==undefined&&(!Array.isArray(v[k])||v[k].some(x=>typeof x!=='string')))fail(400,'Invalid clinical list');if(v.prescriptionState!==undefined&&!['Draft','Final'].includes(v.prescriptionState))fail(400,'Invalid prescription state');if(v.status!==undefined&&!['Waiting','Confirmed','In-Consultation','Completed','Cancelled'].includes(v.status))fail(400,'Invalid visit status');if(['Confirmed','In-Consultation','Completed'].includes(v.status)&&!verifiedTelemedicinePayment(old))fail(409,'Verified payment is required before confirming or starting telemedicine');for(const k of ['status','medicalHistory','prescribedMedicines','prescriptionComplaints','diagnosis','tests','advices','followup','prescriptionDate','prescriptionState'])if(k in v)old[k]=v[k];old.prescribedBy=doctors.find(d=>d.id===u.doctorId)?.full_name;if(v.prescriptionState!=='Draft'&&Array.isArray(v.prescribedMedicines))notify(old,'Prescription record updated');}else{if(v.status!==undefined&&!['Waiting','Confirmed','In-Consultation','Completed','Cancelled'].includes(v.status))fail(400,'Invalid status');if(v.status!==undefined)old.status=v.status;}}else if(u.role==='receptionist'&&doctors.some(d=>d.id===v.doctorId)){if(u.role==='patient'&&(v.consultationMode==='telemedicine'||v.consultation_mode==='telemedicine'))fail(400,'Use telemedicine checkout');for(const k of Object.keys(v))if(!['uniqueId','name','phone','doctorId','doctorName','department','date','startTime','consultationMode','complaints'].includes(k))delete v[k];if(!validSlot(v.date,v.startTime,v.doctorId))fail(400,'Invalid slot');v.status='Waiting';v.paymentStatus='Unpaid';if(u.role==='patient')v.patientAccount=u.username;else{const owner=db.users.find(x=>x.role==='patient'&&x.phone&&String(x.phone).replace(/\D/g,'').replace(/^880/,'0')===String(raw.phone).replace(/\D/g,'').replace(/^880/,'0'));v.patientAccount=owner?.username||''}db.visits.push(v)}}persist();return {ok:true}}}
+function paymentMethods(){
+ return bkash.enabled
+  ?[{id:'bKash',label:'bKash Tokenized Checkout (official sandbox)',mode:'sandbox'},{id:'Demo Nagad',label:'Nagad (local demo only)',mode:'demo'}]
+  :[{id:'Demo bKash',label:'bKash (local demo only)',mode:'demo'},{id:'Demo Nagad',label:'Nagad (local demo only)',mode:'demo'}];
+}
+function paymentOptions(){return {mode:bkash.enabled?'bkash-sandbox':'demo',methods:paymentMethods()};}
+const paymentCreations=new Map(),callbackJobs=new Map();
+async function makePayment(body,patient){
+ const doctor=doctors.find(item=>item.id===body.doctorId);
+ const method=paymentMethods().find(item=>item.id===body.method);
+ if(!doctor||!slots.includes(body.startTime)||!validDate(body.date))fail(409,'Slot unavailable');
+ if(!method)fail(400,'Choose an available wallet checkout method');
+ const adapter=method.mode==='demo'?getPaymentAdapter(method.id):null;
+ const now=Date.now();
+ for(const intent of db.paymentIntents){
+  if(intent.doctorId!==doctor.id||intent.date!==body.date||intent.startTime!==body.startTime||intent.status!=='Pending')continue;
+  if(intent.expiresAt<=now){intent.status='Expired';persist();continue;}
+  if(intent.patientId!==patient.id)fail(409,'Another checkout is pending for this slot');
+  if(intent.mode==='sandbox'&&!intent.checkoutURL){const creating=paymentCreations.get(intent.id);if(creating)await creating;}
+  return intent;
+ }
+ if(!validSlot(body.date,body.startTime,doctor.id))fail(409,'Slot unavailable');
+ const amount=Number(doctor.consultationFee);
+ if(!Number.isFinite(amount)||amount<=0)fail(409,'Consultation fee is not configured');
+ const id=crypto.randomUUID();
+ const intent={id,patientId:patient.id,doctorId:doctor.id,date:body.date,startTime:body.startTime,complaints:clean(String(body.complaints||'').slice(0,500)),method:method.id,providerId:method.mode==='sandbox'?'bkash':adapter.id,mode:method.mode,amount,status:'Pending',createdAt:new Date().toISOString(),expiresAt:now+(method.mode==='sandbox'?24:10)*60*60*1000};
+ if(method.mode==='sandbox')intent.invoiceNumber='MED-'+id;
+ db.paymentIntents.push(intent);
+ persist();
+ if(method.mode==='sandbox'){
+  const creating=bkash.createPayment(intent).then(result=>{intent.providerPaymentId=result.paymentId;intent.checkoutURL=result.checkoutURL;persist();}).catch(error=>{intent.status='Failed';intent.failureReason='bKash checkout creation failed';persist();throw error;}).finally(()=>paymentCreations.delete(intent.id));
+  paymentCreations.set(intent.id,creating);
+  try{await creating;}catch(error){fail(502,error.message);}
+ }
+ return intent;
+}
+function finishDemoPayment(intent,outcome,patient){
+ if(intent.status==='Paid')return db.visits.find(visit=>visit.uniqueId===intent.visitId);
+ if(intent.mode!=='demo'||intent.status!=='Pending')fail(409,'Payment is not an open local demo checkout');
+ if(intent.expiresAt<=Date.now()){intent.status='Expired';persist();fail(409,'Checkout expired');}
+ if(!['success','failure','cancel'].includes(outcome))fail(400,'Invalid demo result');
+ if(outcome!=='success'){
+  intent.status=outcome==='cancel'?'Cancelled':'Failed';
+  persist();
+  if(outcome==='failure')fail(402,'Demo payment declined; no appointment created');
+  return intent;
+ }
+ const doctor=doctors.find(item=>item.id===intent.doctorId),adapter=getPaymentAdapter(intent.method);
+ if(!doctor||!adapter||intent.providerId!==adapter.id)fail(409,'Payment provider unavailable');
+ if(!validSlot(intent.date,intent.startTime,doctor.id,undefined,intent.id)){intent.status='Failed';persist();fail(409,'Slot no longer available; no payment recorded');}
+ const id=crypto.randomUUID(),transactionId=adapter.createTransactionReference();
+ const visit={uniqueId:id,name:clean(patient.fullName),patientAccount:patient.username,doctorId:doctor.id,doctorName:doctor.full_name,department:doctor.specialty,date:intent.date,startTime:intent.startTime,status:'Confirmed',consultationMode:'telemedicine',room_code:'MED-'+id.slice(0,8),complaints:intent.complaints,amount:intent.amount,paymentStatus:'Paid',paymentMode:'Demo',paymentMethod:adapter.method,transactionId,paidAt:new Date().toISOString()};
+ intent.status='Paid';
+ intent.visitId=id;
+ intent.transactionId=transactionId;
+ intent.paidAt=visit.paidAt;
+ db.visits.push(visit);
+ persist();
+ notify(visit,'Telemedicine appointment confirmed after successful demo checkout');
+ return visit;
+}
+function settleVerifiedBkashPayment(intent,record){
+ if(!isVerifiedBkashPayment(intent,record))fail(409,'bKash transaction verification failed');
+ if(intent.status==='Paid')return db.visits.find(visit=>visit.uniqueId===intent.visitId);
+ if(db.paymentIntents.some(item=>item.id!==intent.id&&item.transactionId===record.trxId))fail(409,'Duplicate bKash transaction reference');
+ const patient=db.users.find(item=>item.id===intent.patientId),doctor=doctors.find(item=>item.id===intent.doctorId);
+ if(!patient||!doctor)fail(409,'Payment owner or doctor not found');
+ if(!validSlot(intent.date,intent.startTime,doctor.id,undefined,intent.id)){
+  intent.status='PaidUnbooked';intent.transactionId=record.trxId;intent.providerStatus=record.transactionStatus;persist();
+  return null;
+ }
+ const id=crypto.randomUUID(),visit={uniqueId:id,name:clean(patient.fullName),patientAccount:patient.username,doctorId:doctor.id,doctorName:doctor.full_name,department:doctor.specialty,date:intent.date,startTime:intent.startTime,status:'Confirmed',consultationMode:'telemedicine',room_code:'MED-'+id.slice(0,8),complaints:intent.complaints,amount:intent.amount,paymentStatus:'Paid',paymentMode:'bKash Sandbox',paymentMethod:'bKash',transactionId:record.trxId,providerPaymentId:intent.providerPaymentId,paidAt:record.paymentExecuteTime||new Date().toISOString()};
+ intent.status='Paid';intent.visitId=id;intent.transactionId=record.trxId;intent.paidAt=visit.paidAt;intent.providerStatus=record.transactionStatus;
+ db.visits.push(visit);persist();notify(visit,'Telemedicine appointment confirmed after verified bKash sandbox payment');
+ return visit;
+}
+async function handleBkashCallback(url){
+ const intent=db.paymentIntents.find(item=>item.id===url.searchParams.get('reference')&&item.providerId==='bkash');
+ if(!intent||!intent.providerPaymentId||![intent.providerPaymentId].includes(url.searchParams.get('paymentID')||url.searchParams.get('paymentId')))return {status:'error',paymentId:''};
+ const existing=callbackJobs.get(intent.id);
+ if(existing)return existing;
+ const job=(async()=>{
+  if(intent.status==='Paid')return {status:'paid',paymentId:intent.id};
+  if(intent.status==='PaidUnbooked')return {status:'review',paymentId:intent.id};
+  const callbackStatus=url.searchParams.get('status');
+  if(!['success','failure','cancel'].includes(callbackStatus))return {status:'pending',paymentId:intent.id};
+  if(intent.expiresAt<=Date.now()&&callbackStatus!=='success'){intent.status='Expired';persist();return {status:'expired',paymentId:intent.id};}
+  if(callbackStatus==='success'){
+   try{await bkash.executePayment(intent.providerPaymentId);}catch{/* Query Payment below is the documented fallback for an uncertain execute result. */}
+  }
+  let record;
+  try{record=await bkash.queryPayment(intent.providerPaymentId);}catch{return {status:'pending',paymentId:intent.id};}
+  if(!matchesBkashPayment(intent,record))return {status:'pending',paymentId:intent.id};
+  if(record.transactionStatus==='Completed'){
+   try{
+    const visit=settleVerifiedBkashPayment(intent,record);
+    return {status:visit?'paid':'review',paymentId:intent.id};
+   }catch{
+    if(typeof record.trxId==='string'&&record.trxId){intent.status='PaidUnbooked';intent.transactionId=record.trxId;intent.paidAt=record.paymentExecuteTime||new Date().toISOString();intent.providerStatus=record.transactionStatus;persist();}
+    return {status:'review',paymentId:intent.id};
+   }
+  }
+  if(callbackStatus!=='success'&&record.transactionStatus==='Initiated'&&record.verificationStatus==='Incomplete'){
+   intent.status=callbackStatus==='cancel'?'Cancelled':'Failed';intent.providerStatus=record.transactionStatus;persist();
+   return {status:intent.status.toLowerCase(),paymentId:intent.id};
+  }
+  return {status:'pending',paymentId:intent.id};
+ })();
+ callbackJobs.set(intent.id,job);
+ try{return await job;}finally{callbackJobs.delete(intent.id);}
+}
+if(p==='/v7/payment-options'&&u.role==='patient'&&m==='GET')return paymentOptions();
+if(p==='/v7/payments'&&u.role==='patient'){if(m==='POST')return makePayment(b,u);if(m==='GET'){const list=db.paymentIntents.filter(x=>x.patientId===u.id);for(const x of list)if(x.status==='Pending'&&x.expiresAt<=Date.now())x.status='Expired';persist();return list;}}
+if(p.startsWith('/v7/payments/')&&u.role==='patient'&&m==='POST'){const intent=db.paymentIntents.find(x=>x.id===p.split('/')[3]&&x.patientId===u.id);if(!intent)fail(404,'Payment not found');return finishDemoPayment(intent,b.outcome,u);}
+if(p.startsWith('/v7/payments/')&&u.role==='patient'&&m==='GET'&&p.endsWith('/receipt')){const intent=db.paymentIntents.find(x=>x.id===p.split('/')[3]&&x.patientId===u.id);if(!intent)fail(404,'Payment not found');if(!['Paid','PaidUnbooked'].includes(intent.status)||!intent.transactionId)fail(409,'Receipt is available only after payment verification');return {receiptNumber:intent.transactionId,patientName:u.fullName,method:intent.method,amount:intent.amount,currency:'BDT',date:intent.date,startTime:intent.startTime,transactionId:intent.transactionId,paidAt:intent.paidAt||intent.createdAt,status:intent.status==='Paid'?'Paid':'Paid - appointment review required',doctorName:doctors.find(item=>item.id===intent.doctorId)?.full_name||'Medicare provider'};}
+if(p==='/v5/checkout'&&u.role==='patient'){return finishDemoPayment(await makePayment(b,u),b.outcome,u);}
+if(p==='/v6/session'&&m==='GET'){const v=db.visits.find(v=>v.room_code===url.searchParams.get('room')&&visible(v,u)&&['patient','doctor'].includes(u.role)&&v.consultationMode==='telemedicine');if(!v)fail(404,'Session not found');if(!['Confirmed','In-Consultation'].includes(v.status))fail(409,'Session is not open');if(!v.demoVideoRoom){v.demoVideoRoom='MedicareClassroom-'+crypto.randomUUID();persist()}return {room:v.room_code,doctorName:v.doctorName,status:v.status,visitId:v.uniqueId,demoVideoRoom:v.demoVideoRoom};}
+if(p==='/appointments'&&m==='POST'&&u.role==='patient'){if(b.consultationMode==='telemedicine'||b.consultation_mode==='telemedicine')fail(400,'Use telemedicine checkout');const d=doctors.find(x=>x.id===b.doctorId);if(!d||!slots.includes(b.startTime)||!validSlot(b.date,b.startTime,d.id))fail(400,'Doctor, date and time required');const id=crypto.randomUUID(),room='MED-'+id.slice(0,8);db.visits.push({startTime:b.startTime,consultationMode:'in-person',department:d.specialty,amount:undefined,paymentStatus:'Unpaid',paymentMode:undefined,transactionId:undefined,paymentMethod:undefined,name:clean(u.fullName),complaints:clean(b.symptoms||b.complaints||''),uniqueId:id,patientAccount:u.username,doctorId:d.id,doctorName:d.full_name,status:'Waiting',date:b.date,room_code:room});persist();return {tokenCode:id,telemedicine:{room_code:room}}}
+if(p===`/patients/${u.id}/portal`&&u.role==='patient'){return {profile:{full_name:u.fullName,mrn:u.mrn,email:u.email,phone:u.phone},appointments:db.visits.filter(v=>owns(v,u)).map(v=>({...enrich(v,u),scheduled_date:v.date,doctor_name:v.doctorName,consultation_mode:v.consultationMode}))}}
+if(u.role!=='patient')fail(403,'Patient access required');
+if(p==='/health/trends'&&m==='GET'){const days=Number(url.searchParams.get('days')||7);if(![1,7,30].includes(days))fail(400,'Choose 1, 7 or 30 days');return (db.health[u.id]||[]).filter(r=>Date.parse(r.measured_at)>=Date.now()-days*86400000);}
+if(p==='/reminders'){if(m==='GET')return db.reminders[u.id]||[];if(m==='PUT'&&Array.isArray(b)){if(b.length>1000||!b.every(validReminder))fail(400,'Invalid reminder');db.reminders[u.id]=b;persist();return {ok:true}}}
+if(/^\/health\/records(?:\/[^/]+)?$/.test(p)){const rows=db.health[u.id]||=([]);const id=p.split('/')[3];if(m==='GET'){if(!id)return rows;const record=rows.find(r=>r.id===id);if(!record)fail(404,'Record not found');return record;}if((m==='PUT'||m==='DELETE')&&!id)fail(400,'Record ID required');if(m==='POST'&&id)fail(400,'Use the records collection');if(m==='POST'||m==='PUT'){const keys=['systolic_bp','diastolic_bp','glucose_mgdl','pulse_bpm','weight_kg','height_cm','temperature_c','spo2_pct'];const v={id:id||crypto.randomUUID(),measured_at:b.measured_at||new Date().toISOString(),context:String(b.context||'Not specified'),notes:String(b.notes||'').slice(0,500),bp_arm:['Left','Right','Not specified'].includes(b.bp_arm)?b.bp_arm:'Not specified',bp_position:['Seated','Standing','Lying','Not specified'].includes(b.bp_position)?b.bp_position:'Not specified',bp_device:['Upper-arm cuff','Wrist cuff','Manual cuff','Not specified'].includes(b.bp_device)?b.bp_device:'Not specified'};if(!Number.isFinite(Date.parse(v.measured_at))||Date.parse(v.measured_at)>Date.now()+60000)fail(400,'Invalid date');for(const k of keys){v[k]=b[k]==null||b[k]===''?null:Number(b[k]);if(v[k]!==null&&(!Number.isFinite(v[k])||v[k]<=0))fail(400,'Invalid measurement')}if((v.systolic_bp===null)!==(v.diastolic_bp===null)||(v.systolic_bp!==null&&v.systolic_bp<=v.diastolic_bp))fail(400,'Enter both BP values; systolic must exceed diastolic');if(v.spo2_pct!==null&&v.spo2_pct>100)fail(400,'Oxygen saturation cannot exceed 100');const bounds={systolic_bp:[1,400],diastolic_bp:[1,400],glucose_mgdl:[1,2000],pulse_bpm:[1,400],weight_kg:[0.1,1000],height_cm:[1,300],temperature_c:[20,50],spo2_pct:[1,100]};for(const k of keys)if(v[k]!==null&&(v[k]<bounds[k][0]||v[k]>bounds[k][1]))fail(400,'Measurement outside supported input range: '+k);if(!keys.some(k=>v[k]!==null))fail(400,'Enter a measurement');if(m==='PUT'){const i=rows.findIndex(r=>r.id===id);if(i<0)fail(404,'Record not found');rows[i]=v}else rows.unshift(v);persist();return v}if(m==='DELETE'){const i=rows.findIndex(r=>r.id===id);if(i<0)fail(404,'Record not found');rows.splice(i,1);persist();return {ok:true}}}
+fail(404,'Endpoint not found')}
+async function apiWithPersistence(req,url){let result,error;try{result=await api(req,url)}catch(e){error=e}try{await flushPersistence()}catch(e){error=e}if(error)throw error;return result}
+const mime={'.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
+const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/api/bkash/callback'){if(req.method!=='GET')fail(405,'Method not allowed');const result=await apiWithPersistence(req,url),target='/telemedicine/patient.html?paymentStatus='+encodeURIComponent(result.status)+'&paymentId='+encodeURIComponent(result.paymentId||'');res.writeHead(303,{'Location':target,'Cache-Control':'no-store'});return res.end()}if(url.pathname.startsWith('/api/')){const out=await apiWithPersistence(req,url);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(out))}const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile())fail(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});fs.createReadStream(target).pipe(res)}catch(e){res.writeHead(e.status||500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.status?e.message:'Server error',message:e.status?e.message:'Server error'}))}});
+initializeDatabase().then(()=>server.listen(process.env.PORT||8000,'127.0.0.1',()=>console.log('Medicare: http://localhost:'+(process.env.PORT||8000)))).catch(error=>{console.error('Database startup failed:',error.message);process.exitCode=1;});

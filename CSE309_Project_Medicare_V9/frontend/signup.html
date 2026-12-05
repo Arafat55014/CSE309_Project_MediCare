@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f7f8f4">
+    <meta name="description" content="Create a patient account with Medicare.">
+    <title>Patient Sign Up | Medicare</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --ink: #173c38;
+            --muted: #64736d;
+            --green: #245c50;
+            --green-dark: #19493f;
+            --paper: #f7f8f4;
+            --line: #e2e8df;
+            --sans: "Segoe UI", Arial, sans-serif;
+            --serif: Georgia, "Times New Roman", serif;
+        }
+        * { box-sizing: border-box; }
+        body { min-height: 100vh; margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); }
+        a { color: inherit; }
+        button, input { font: inherit; }
+        .wrap { width: min(1120px, calc(100% - 48px)); margin: 0 auto; }
+        header { padding: 21px 0; }
+        .nav { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+        .brand { display: inline-flex; align-items: center; gap: 11px; text-decoration: none; }
+        .brand-mark { display: grid; width: 39px; height: 39px; place-items: center; border-radius: 12px; background: var(--green); color: white; }
+        .brand-mark svg { width: 21px; height: 21px; }
+        .brand-name { font: 700 17px var(--serif); letter-spacing: -.025em; }
+        .brand-caption { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; letter-spacing: .04em; }
+        .back-link { color: var(--green); font-size: 12px; font-weight: 700; text-decoration: none; }
+        .back-link:hover { text-decoration: underline; }
+        main { padding: 37px 0 70px; }
+        .layout { display: grid; grid-template-columns: .9fr 1.1fr; overflow: hidden; min-height: 580px; border: 1px solid var(--line); border-radius: 10px; background: white; box-shadow: 0 18px 48px rgb(23 60 56 / 6%); }
+        .intro { display: flex; flex-direction: column; justify-content: space-between; padding: 43px; background: #eaf0e4; }
+        .eyebrow { color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .13em; text-transform: uppercase; }
+        .intro h1 { max-width: 370px; margin: 20px 0 14px; font: 400 clamp(38px, 4vw, 52px)/1.07 var(--serif); letter-spacing: -.04em; }
+        .intro-copy { max-width: 330px; margin: 0; color: #586b64; font-size: 14px; line-height: 1.8; }
+        .help { padding-top: 29px; border-top: 1px solid #d4dfd1; color: #556960; font-size: 12px; line-height: 1.7; }
+        .help strong { display: block; margin-bottom: 5px; color: var(--ink); }
+        .help a { color: var(--green); font-weight: 700; text-decoration: none; }
+        .form-side { padding: 43px clamp(25px, 5vw, 60px); }
+        .form-side h2 { margin: 0; font: 700 25px var(--serif); letter-spacing: -.02em; }
+        .form-intro { margin: 8px 0 21px; color: var(--muted); font-size: 12px; line-height: 1.7; }
+        .demo-notice { margin-bottom: 22px; padding: 12px 14px; border: 1px solid #e8d9b8; border-radius: 5px; background: #fbf7ed; color: #685637; font-size: 11px; line-height: 1.65; }
+        .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+        .field { display: flex; flex-direction: column; gap: 7px; }
+        .field.full { grid-column: 1 / -1; }
+        label { color: #42584f; font-size: 11px; font-weight: 700; }
+        input {
+            width: 100%;
+            min-height: 43px;
+            padding: 10px 11px;
+            border: 1px solid #dce4dc;
+            border-radius: 5px;
+            outline: 0;
+            background: white;
+            color: var(--ink);
+            font-size: 12px;
+        }
+        input:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgb(36 92 80 / 10%); }
+        .consent { display: flex; align-items: flex-start; gap: 9px; margin: 17px 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+        .consent input { width: 15px; min-height: 15px; height: 15px; flex: 0 0 auto; margin: 1px 0 0; accent-color: var(--green); }
+        .submit {
+            display: inline-flex;
+            width: 100%;
+            min-height: 46px;
+            align-items: center;
+            justify-content: center;
+            border: 0;
+            border-radius: 6px;
+            background: var(--green);
+            color: white;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background .18s ease;
+        }
+        .submit:hover { background: var(--green-dark); }
+        .message { display: none; margin-top: 15px; padding: 12px 14px; border: 1px solid #e8d9b8; border-radius: 5px; background: #fbf7ed; color: #685637; font-size: 11px; line-height: 1.65; }
+        .message.visible { display: block; }
+        .next-step { display: none; margin-top: 11px; color: var(--green); font-size: 12px; font-weight: 700; text-decoration: none; }
+        .next-step.visible { display: inline-block; }
+        .next-step:hover { text-decoration: underline; }
+        .existing { margin: 17px 0 0; color: var(--muted); font-size: 11px; text-align: center; }
+        .existing a { color: var(--green); font-weight: 700; text-decoration: none; }
+        .existing a:hover { text-decoration: underline; }
+        @media (max-width: 760px) {
+            .layout { grid-template-columns: 1fr; }
+            .intro { gap: 35px; padding: 30px; }
+            .intro h1 { max-width: 500px; font-size: 40px; }
+            .form-side { padding: 32px 30px; }
+        }
+        @media (max-width: 480px) {
+            .wrap { width: calc(100% - 32px); }
+            header { padding: 15px 0; }
+            .brand-name { font-size: 15px; }
+            main { padding: 22px 0 40px; }
+            .intro { padding: 25px 22px; }
+            .intro h1 { font-size: 37px; }
+            .form-side { padding: 27px 20px; }
+            .fields { grid-template-columns: 1fr; }
+            .field.full { grid-column: auto; }
+        }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="wrap nav">
+            <a class="brand" href="index.html" aria-label="Medicare home">
+                <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v18M3 12h18"/></svg></span>
+                <span><span class="brand-name">Medicare</span><span class="brand-caption"> & Diagnostic</span></span>
+            </a>
+            <a class="back-link" href="index.html">← Back to home</a>
+        </div>
+    </header>
+    <main>
+        <div class="wrap layout">
+            <section class="intro" aria-labelledby="signupHeading">
+                <div>
+                    <span class="eyebrow">Patient account</span>
+                    <h1 id="signupHeading">Your care, all in one place.</h1>
+                    <p class="intro-copy">Create a patient profile to make it easier to request appointments and stay in touch with Medicare.</p>
+                </div>
+                <div class="help">
+                    <strong>Need help with an appointment?</strong>
+                    Call our front desk at <a href="tel:09612345678">09612 345 678</a> or <a href="login.html">send an appointment request</a>.
+                </div>
+            </section>
+            <section class="form-side" aria-labelledby="formTitle">
+                <h2 id="formTitle">Create your account</h2>
+                <p class="form-intro">Enter your details below. All fields are required.</p>
+                <div class="demo-notice">Academic demonstration: this form creates a local account. Use fictional information only.</div>
+                <form id="signupForm">
+                    <div class="fields">
+                        <div class="field full"><label for="fullName">Full name</label><input id="fullName" name="name" autocomplete="name" maxlength="80" required placeholder="As shown on your ID"></div>
+                        <div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="email" maxlength="120" required placeholder="you@example.com"></div>
+                        <div class="field"><label for="phone">Mobile number</label><input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="20" required placeholder="e.g. 01700 000000"></div>
+                        <div class="field"><label for="password">Create password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"></div>
+                        <div class="field"><label for="confirmPassword">Confirm password</label><input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="8" required placeholder="Enter it again"></div>
+                    </div>
+                    <label class="consent"><input id="terms" name="terms" type="checkbox" required><span>I agree to create a patient profile at Medicare.</span></label>
+                    <button class="submit" type="submit">Create patient account</button>
+                    <div class="message" id="signupMessage" role="status" aria-live="polite"></div>
+                    <a class="next-step" id="historyLink" href="portal.html">Continue to Patient Portal <span aria-hidden="true">→</span></a>
+                    <p class="existing">Already need care? <a href="login.html">Request an appointment</a></p>
+                </form>
+            </section>
+        </div>
+    </main>
+    <script src="js/api.js"></script>
+    <script>
+        const signupForm = document.getElementById("signupForm");
+        const passwordInput = document.getElementById("password");
+        const confirmPasswordInput = document.getElementById("confirmPassword");
+
+        confirmPasswordInput.addEventListener("input", function () {
+            this.setCustomValidity(this.value && this.value !== passwordInput.value ? "Passwords do not match." : "");
+        });
+        passwordInput.addEventListener("input", function () {
+            confirmPasswordInput.setCustomValidity(confirmPasswordInput.value && confirmPasswordInput.value !== this.value ? "Passwords do not match." : "");
+        });
+
+        signupForm.addEventListener("submit", async function (event) {
+            event.preventDefault();
+            if (!this.reportValidity()) return;
+
+            const message = document.getElementById("signupMessage");
+            const payload = {
+                fullName: document.getElementById("fullName").value.trim(),
+                email: document.getElementById("email").value.trim(),
+                phone: document.getElementById("phone").value.trim(),
+                password: passwordInput.value
+            };
+
+            try {
+                const data = await CityCareAPI.apiFetch("/auth/signup", {
+                    method: "POST",
+                    body: JSON.stringify(payload)
+                });
+                CityCareAPI.setSession(data.token, data.user);
+                message.textContent = "Account created! Your Medical Record Number is " + data.user.mrn + ".";
+                message.classList.add("visible");
+                document.getElementById("historyLink").classList.add("visible");
+                passwordInput.value = "";
+                confirmPasswordInput.value = "";
+            } catch (err) {
+                message.textContent = err.message;
+                message.classList.add("visible");
+            }
+            message.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+    </script>
+</body>
+</html>

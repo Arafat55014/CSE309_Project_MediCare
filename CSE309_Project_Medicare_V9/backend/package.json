@@ -1,0 +1,14 @@
+{
+  "name": "cse309-medicare",
+  "version": "9.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "migrate:supabase": "node migrate-json-to-supabase.js",
+    "test": "python3 ../tests/run_tests.py",
+    "test:browser": "python3 ../tests/run_tests.py --browser"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

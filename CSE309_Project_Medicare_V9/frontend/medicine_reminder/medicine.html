@@ -1,0 +1,228 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediReminder</title>
+    <link rel="stylesheet" href="medicine.css">
+<link rel="stylesheet" href="/css/legacy-nav.css"></head>
+<body>
+
+    
+
+    <main class="main" id="dashboard">
+
+        <header>
+            <div>
+                <h1>Medicine Reminder</h1>
+                <p>Manage your daily medication schedule.</p>
+            </div>
+
+            <span id="todayDate" class="date"></span>
+        </header>
+
+        <!-- Dashboard Statistics -->
+
+        <section class="stats">
+
+            <div class="stat-card">
+                <span>Total Scheduled</span>
+                <h2 id="totalCount">0</h2>
+                <small>Medicines today</small>
+            </div>
+
+            <div class="stat-card">
+                <span>Taken</span>
+                <h2 id="takenCount">0</h2>
+                <small>Completed reminders</small>
+            </div>
+
+            <div class="stat-card">
+                <span>Pending</span>
+                <h2 id="pendingCount">0</h2>
+                <small>Remaining reminders</small>
+            </div>
+
+            <div class="stat-card">
+                <span>Overdue</span>
+                <h2 id="overdueCount">0</h2>
+                <small>Past scheduled time</small>
+            </div>
+
+        </section>
+
+        <!-- Daily Progress -->
+
+        <section class="panel">
+
+            <div class="progress-header">
+                <h2>Daily Progress</h2>
+                <strong id="progressText">0%</strong>
+            </div>
+
+            <div class="progress-track">
+                <div id="progressBar"></div>
+            </div>
+
+            <p class="muted">
+                Track your completed medicine reminders.
+            </p>
+
+        </section>
+
+        <section class="content-grid">
+
+            <!-- Add Medicine Form -->
+
+            <div class="panel" id="add-medicine">
+
+                <h2 id="formTitle">Add Medicine</h2>
+
+                <p class="muted">Enter only the schedule prescribed to you. <a href="/workspace.html?mode=records">Prescription import</a></p>
+
+                <form id="medicineForm">
+
+                    <input type="hidden" id="editId">
+
+                    <label for="medicineName">Medicine Name</label>
+                    <input type="text" id="medicineName"
+                           placeholder="Enter medicine name" required>
+
+                    <label for="medicineType">Medicine Type</label>
+                    <select id="medicineType">
+                        <option value="">Not specified</option>
+                        <option>Tablet</option><option>Capsule</option><option>Syrup</option>
+                        <option>Drops</option><option>Inhaler</option><option>Other</option>
+                    </select>
+
+                    <label for="strength">Prescribed Strength</label>
+                    <input type="text" id="strength" maxlength="100" placeholder="As written on the prescription">
+
+                    <label for="dosage">Prescribed Dosage</label>
+                    <input type="text" id="dosage"
+                           placeholder="As prescribed" required>
+
+                    <label for="medicineTime">Reminder Time</label>
+                    <input type="time" id="medicineTime" required>
+                    <div id="timeRows"></div>
+                    <button type="button" id="addTime" class="secondary-btn">+ Add another prescribed time</button>
+                    <p class="muted">Use only times already provided by your clinician. Each time creates a separate reminder.</p>
+
+                    <label for="startDate">Start Date</label>
+                    <input type="date" id="startDate" required>
+
+                    <label for="endDate">End Date</label>
+                    <input type="date" id="endDate" required>
+
+                    <label for="instruction">Prescribed Instructions</label>
+                    <textarea id="instruction" rows="3"
+                              placeholder="Enter doctor's instructions"></textarea>
+
+                    <label for="mealInstruction">Meal Instructions</label>
+                    <select id="mealInstruction">
+                        <option value="">Not specified</option>
+                        <option>Before meal</option><option>After meal</option>
+                        <option>With meal</option><option>Empty stomach</option>
+                    </select>
+
+                    <label for="notes">Notes (optional)</label>
+                    <textarea id="notes" rows="2" maxlength="500"></textarea>
+
+                    <label for="stock">Remaining prescribed stock (optional)</label>
+                    <input type="number" id="stock" min="0" max="100000" step="1" inputmode="numeric">
+
+                    <button type="submit" id="saveBtn">
+                        Save Medicine
+                    </button>
+
+                    <button type="button" id="cancelBtn"
+                            class="secondary-btn" hidden>
+                        Cancel Edit
+                    </button>
+                    <p id="message" role="status" aria-live="polite"></p>
+
+                </form>
+
+            </div>
+
+            <!-- Today's Schedule -->
+
+            <div class="panel" id="schedule">
+
+                <h2>Today's Schedule</h2>
+
+                <p class="muted">
+                    View your scheduled medicines.
+                </p>
+
+                <div class="schedule-tools"><label for="scheduleFilter">Filter today</label><select id="scheduleFilter"><option>All</option><option>Pending</option><option>Taken</option><option>Overdue</option></select></div><div id="scheduleList"></div>
+
+            </div>
+
+        </section>
+
+        <section class="panel" id="weekly"><div class="section-header"><div><h2>Calendar & history</h2><p class="muted">Review scheduled reminders by week or month.</p></div><div class="actions"><button type="button" class="secondary-btn" id="previousPeriod" aria-label="Previous period">←</button><strong id="calendarLabel"></strong><button type="button" class="secondary-btn" id="nextPeriod" aria-label="Next period">→</button></div></div><div class="actions"><button type="button" class="secondary-btn" data-calendar-view="week">Week</button><button type="button" class="secondary-btn" data-calendar-view="month">Month</button></div><div id="weekDays" class="week-days"></div><div id="dayHistory"></div></section>
+        <!-- Reminder Notification -->
+
+        <section class="panel" id="reminders">
+
+            <div class="section-header">
+                <div>
+                    <h2>Medicine Reminders</h2>
+                    <p class="muted">
+                    Browser notifications require this page to remain open.
+                    </p>
+                </div>
+
+                <button id="notificationBtn">
+                    🔔 Enable Notifications
+                </button>
+            </div>
+
+            <div id="reminderList"></div>
+
+        </section>
+
+        <!-- All Medicines -->
+
+        <section class="panel" id="medicine-list">
+
+            <h2>All Medicines</h2>
+
+            <p class="muted">
+                View and manage your saved medicines.
+            </p>
+
+            <label for="medicineSearch">Search saved medicines</label><input id="medicineSearch" placeholder="Medicine name"><div class="table-wrap">
+
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Medicine</th>
+                            <th>Dosage</th>
+                            <th>Time</th>
+                            <th>Start Date</th>
+                            <th>End Date</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="medicineTable"></tbody>
+                </table>
+
+            </div>
+
+        </section>
+
+        <footer>
+            Medicare | Medicine Reminder · Fictional demo only
+        </footer>
+
+    <section class="panel"><h2>Recorded adherence</h2><p id="adherence">Loading…</p><h3>Schedule ending soon</h3><p id="refill">Loading…</p><p>Not recorded does not prove a dose was missed. Follow your clinician’s instructions.</p></section></main>
+
+    <script src="../js/api.js"></script><script src="medicine.js"></script>
+
+<script src="/js/navigation.js"></script><script src="/js/legacy-nav.js"></script></body>
+</html>

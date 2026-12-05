@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="stylesheet" href="/css/medicare.css">
+    <link rel="stylesheet" href="/css/legacy-nav.css">
+    <title>Telemedicine | Medicare</title>
+    <style>
+        .checkout{background:#f0faf7;border:1px solid #c9e6e0;border-radius:16px;padding:20px;margin:16px 0}
+        .checkout select{width:100%}.checkout h3{margin:0}.checkout strong{font-size:24px;color:#087f78}
+        #slots button:focus{outline:3px solid #087f78}
+        .wallets{border:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+        .wallets legend{font-weight:650;margin-bottom:8px}
+        .wallet{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px;border:2px solid #dce9e7;border-radius:14px;padding:17px;background:white;cursor:pointer;margin:0}
+        .wallet:has(input:checked){border-color:#087f78;background:#f0faf7}.wallet b{font-size:21px}
+        .wallet small{grid-column:2;color:#60787e}.bkash b{color:#d91469}.nagad b{color:#c95420}
+        dialog{border:1px solid #d9e8e5;border-radius:18px;padding:26px;max-width:min(500px,90vw);color:#18333b}
+        dialog::backdrop{background:#103e4380}
+        @media(max-width:480px){.wallets{grid-template-columns:1fr}}
+    </style>
+</head>
+<body>
+    <div class="shell">
+        <aside class="side" id="moduleNav"></aside>
+        <main class="main">
+            <header class="top"><strong>Medicare / Care workspace</strong></header>
+            <section class="hero">
+                <h1>Telemedicine</h1>
+                <p>Find a specialist, check available times and request an online consultation.</p>
+            </section>
+            <section class="panel">
+                <h2>Find your doctor</h2>
+                <label for="specialty">Specialty</label>
+                <select id="specialty"><option value="">All specialties</option></select>
+                <div class="grid" id="doctors"></div>
+            </section>
+            <section class="panel" id="booking">
+                <h2>Choose your session</h2>
+                <p id="selected">Select a doctor above</p>
+                <form id="book">
+                    <label for="date">Date</label>
+                    <input type="date" id="date" required>
+                    <label>Available slots (Bangladesh time)</label>
+                    <div class="actions" id="slots"></div>
+                    <p id="chosen" class="muted"></p>
+                    <label for="reason">Reason for consultation</label>
+                    <textarea id="reason" required placeholder="Brief reason (fictional demo data)"></textarea>
+                    <div class="checkout">
+                        <h3>Payment checkout <span class="tag" id="paymentMode">Loading methods…</span></h3>
+                        <p>Consultation fee: <strong id="fee">—</strong></p>
+                        <fieldset class="wallets" id="paymentMethods">
+                            <legend>Select a payment method</legend>
+                        </fieldset>
+                        <p class="muted">Wallet number, PIN and OTP are entered only on the provider-hosted checkout page. Medicare never requests them.</p>
+                    </div>
+                    <button id="submit" disabled>Continue to checkout</button>
+                    <p id="message" role="status" aria-live="polite"></p>
+                    <dialog id="paymentDialog">
+                        <h2 id="payTitle">Local demo checkout</h2>
+                        <p id="payDetails"></p>
+                        <p class="muted">Local demo only. No real payment is made.</p>
+                        <div class="actions">
+                            <button type="button" id="paySuccess">Simulate success</button>
+                            <button type="button" class="secondary" id="payFail">Simulate failure</button>
+                            <button type="button" class="secondary" id="payCancel">Cancel</button>
+                        </div>
+                    </dialog>
+                </form>
+            </section>
+            <section class="panel">
+                <h2>Payment history</h2>
+                <div id="payments"></div>
+            </section>
+            <section class="panel">
+                <h2>My consultation sessions</h2>
+                <div id="sessions"></div>
+            </section>
+            <p class="muted">Academic prototype · fictional records only.</p>
+        </main>
+    </div>
+    <script src="/js/api.js"></script>
+    <script src="/js/module.js"></script>
+    <script src="/js/navigation.js"></script>
+    <script src="/js/legacy-nav.js"></script>
+    <script src="/telemedicine/payment.js"></script>
+</body>
+</html>

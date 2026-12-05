@@ -1,0 +1,96 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Patient Queue & Prescriptions</title><link rel="stylesheet" href="/css/medicare.css"><link rel="stylesheet" href="/css/clinical.css"><script src="/js/api.js"></script><script src="doctors.js"></script><link rel="stylesheet" href="/css/legacy-nav.css"></head>
+<body class="legacy-page bg-gray-50 p-6 font-sans"><main class="max-w-7xl mx-auto space-y-6"><header class="bg-white border rounded-2xl p-5 flex justify-between"><div><h1 class="text-xl font-bold text-teal-700">Medicare — Patient Queue & Prescriptions</h1><p id="doctorName"></p></div></header><div id="stats" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div><section class="bg-white border rounded-2xl p-5"><div class="flex flex-wrap gap-3 items-center mb-4"><input id="search" placeholder="Search patient" class="border rounded p-2"><h2 class="font-bold flex-1">My Assigned Patients</h2><input type="date" id="date" class="border rounded p-2"><select id="status" class="border rounded p-2"><option>All</option><option>Waiting</option><option>Confirmed</option><option>In-Consultation</option><option>Completed</option><option>Cancelled</option></select><button id="next" class="bg-teal-600 text-white rounded p-2">Call Next</button></div><div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead class="bg-gray-50"><tr><th class="p-3">Token</th><th>Patient</th><th>Date</th><th>Symptoms</th><th>Status</th><th>Action</th></tr></thead><tbody id="rows"></tbody></table></div></section><p class="text-xs text-gray-500">Demo only — fictional data; local server storage.</p></main><script>
+(async () => {
+    const $ = id => document.getElementById(id);
+    const session = Clinic.requireRole('doctor');
+    await Clinic.ready;
+    const doctor = Clinic.doctor(session.doctorId);
+    if (!doctor) {
+        await Clinic.logout();
+        return;
+    }
+
+    let visits = [];
+    $('doctorName').textContent = `${doctor.name} | ${doctor.department} | ${doctor.id}`;
+
+    const dated = () => visits
+        .filter(visit => visit.doctorId === doctor.id)
+        .filter(visit => !$('date').value || visit.date === $('date').value);
+
+    async function start(id) {
+        const patient = visits.find(visit => visit.uniqueId === id && visit.doctorId === doctor.id);
+        if (!patient || !['Waiting', 'Confirmed', 'In-Consultation'].includes(patient.status)) return;
+        if (patient.status !== 'In-Consultation') {
+            patient.status = 'In-Consultation';
+            await Clinic.save([patient]);
+        }
+        sessionStorage.setItem('activeVisitId', id);
+        location.href = 'prescription.html';
+    }
+
+    function render() {
+        const data = dated().filter(patient =>
+            [patient.name, patient.uniqueId].join(' ').toLowerCase().includes($('search').value.toLowerCase())
+        );
+        $('stats').replaceChildren();
+        for (const status of ['All', 'Waiting', 'In-Consultation', 'Completed']) {
+            const card = document.createElement('div');
+            card.className = 'bg-white border rounded-xl p-5 text-teal-700 font-bold';
+            card.textContent = `${status}: ${data.filter(patient => status === 'All' || patient.status === status).length}`;
+            $('stats').append(card);
+        }
+
+        $('rows').replaceChildren();
+        for (const patient of data.filter(item => $('status').value === 'All' || item.status === $('status').value)) {
+            const row = document.createElement('tr');
+            row.className = 'border-b';
+            for (const value of [patient.uniqueId, patient.name, patient.date, patient.complaints, patient.status]) {
+                const cell = document.createElement('td');
+                cell.className = 'p-3';
+                cell.textContent = value || '—';
+                row.append(cell);
+            }
+            const cell = document.createElement('td');
+            const button = document.createElement('button');
+            button.className = 'bg-teal-600 text-white rounded px-3 py-2';
+            button.textContent = patient.status === 'Completed' ? 'Review' : 'Consult';
+            button.disabled = patient.status === 'Cancelled';
+            button.onclick = () => {
+                if (patient.status === 'Completed') {
+                    sessionStorage.setItem('activeVisitId', patient.uniqueId);
+                    location.href = 'prescription.html';
+                } else {
+                    start(patient.uniqueId).catch(error => alert(error.message));
+                }
+            };
+            cell.append(button);
+            row.append(cell);
+            $('rows').append(row);
+        }
+        if (!$('rows').children.length) {
+            const row = $('rows').insertRow();
+            const cell = row.insertCell();
+            cell.colSpan = 6;
+            cell.textContent = 'No assigned patients.';
+        }
+    }
+
+    async function load() {
+        visits = await Clinic.patients();
+        render();
+    }
+
+    $('next').onclick = () => {
+        const patient = dated().find(item => ['Waiting', 'Confirmed'].includes(item.status));
+        if (patient) start(patient.uniqueId).catch(error => alert(error.message));
+        else alert('No waiting patients.');
+    };
+    $('search').oninput = render;
+    $('date').onchange = render;
+    $('status').onchange = render;
+    window.addEventListener('pageshow', () => load().catch(error => alert(error.message)));
+    await load();
+})().catch(error => {
+    document.getElementById('doctorName').textContent = error.message;
+});
+</script><script src="/js/navigation.js"></script><script src="/js/legacy-nav.js"></script></body></html>

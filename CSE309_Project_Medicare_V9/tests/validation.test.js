@@ -1,0 +1,229 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { validDate, validReminder } = require('../backend/validation');
+const { getPaymentAdapter, createBkashAdapter, createNagadAdapter } = require('../backend/payment-adapters');
+const { matchesBkashPayment, isVerifiedBkashPayment } = require('../backend/payment-verification');
+const { createStorage } = require('../backend/storage');
+
+test('validDate accepts real calendar dates and leap days', () => {
+    assert.equal(validDate('2024-02-29'), true);
+    assert.equal(validDate('2026-12-05'), true);
+});
+
+test('validDate rejects impossible dates and malformed values', () => {
+    for (const value of ['2023-02-29', '2026-02-31', '2026-04-31', '0000-01-01', '2026-2-05', null]) {
+        assert.equal(validDate(value), false, String(value));
+    }
+});
+
+test('validReminder rejects impossible calendar dates', () => {
+    const reminder = {
+        id: 'reminder-1',
+        name: 'Demo medicine',
+        dosage: 'Example only',
+        time: '09:30',
+        startDate: '2026-02-31',
+        endDate: '2026-03-10',
+        takenDates: []
+    };
+
+    assert.equal(validReminder(reminder), false);
+    assert.equal(validReminder({ ...reminder, startDate: '2026-03-01', takenDates: ['2026-02-31'] }), false);
+    assert.equal(validReminder({ ...reminder, startDate: '2026-03-01', takenDates: [] }), true);
+});
+
+test('demo payment adapters are isolated and generate unique simulated references', () => {
+    const bkash = getPaymentAdapter('Demo bKash');
+    const nagad = getPaymentAdapter('Demo Nagad');
+    assert.notEqual(bkash.id, nagad.id);
+    assert.match(bkash.createTransactionReference(), /^TEST-/);
+    assert.match(nagad.createTransactionReference(), /^TEST-/);
+    assert.equal(getPaymentAdapter('Credit card'), null);
+});
+
+test('bKash sandbox adapter grants one cached token and uses hosted create, execute, and query APIs', async () => {
+    const env = {
+        BKASH_SANDBOX_ENABLED: 'true',
+        BKASH_APP_KEY: 'test-app-key',
+        BKASH_APP_SECRET: 'test-app-secret',
+        BKASH_USERNAME: 'test-merchant',
+        BKASH_PASSWORD: 'test-password',
+        BKASH_CALLBACK_BASE_URL: 'https://callback.example'
+    };
+    const calls = [];
+    const fakeFetch = async (url, options) => {
+        const body = JSON.parse(options.body);
+        calls.push({ url, options, body });
+        if (url.endsWith('/auth/grant-token')) {
+            return { ok: true, json: async () => ({ statusCode: '0000', id_token: 'sandbox-token', refresh_token: 'sandbox-refresh', expires_in: 3600 }) };
+        }
+        if (url.endsWith('/payment/create')) {
+            return { ok: true, json: async () => ({ paymentId: 'sandbox-payment-id', bKashURL: 'https://sandbox.payment.bkash.com/?paymentId=sandbox-payment-id' }) };
+        }
+        if (url.endsWith('/payment/execute')) {
+            return { ok: true, json: async () => ({ paymentId: body.paymentId, transactionStatus: 'Completed' }) };
+        }
+        if (url.endsWith('/query/payment')) {
+            return { ok: true, json: async () => ({ paymentId: body.paymentId, transactionStatus: 'Completed' }) };
+        }
+        throw new Error('Unexpected sandbox endpoint');
+    };
+    const adapter = createBkashAdapter(env, fakeFetch);
+    const intent = { id: 'local-intent-id', amount: 500, invoiceNumber: 'MED-local-intent-id' };
+
+    const checkout = await adapter.createPayment(intent);
+    assert.deepEqual(checkout, {
+        paymentId: 'sandbox-payment-id',
+        checkoutURL: 'https://sandbox.payment.bkash.com/?paymentId=sandbox-payment-id'
+    });
+    await adapter.executePayment(checkout.paymentId);
+    await adapter.queryPayment(checkout.paymentId);
+
+    assert.equal(calls.length, 4);
+    assert.equal(calls[0].options.headers.username, 'test-merchant');
+    assert.equal(calls[0].options.headers.password, 'test-password');
+    assert.equal(calls[1].options.headers.Authorization, 'sandbox-token');
+    assert.equal(calls[1].options.headers['X-App-Key'], 'test-app-key');
+    assert.equal(calls[1].body.amount, '500.00');
+    assert.equal(calls[1].body.currency, 'BDT');
+    assert.equal(calls[1].body.intent, 'sale');
+    assert.equal(calls[1].body.callbackURL, 'https://callback.example/api/bkash/callback?reference=local-intent-id');
+    assert.equal(calls[1].body.payerReference, 'MED-local-intent-id');
+});
+
+test('bKash sandbox requires explicit enablement, complete configuration, and its hosted checkout URL', async () => {
+    assert.equal(createBkashAdapter({}).enabled, false);
+    assert.throws(() => createBkashAdapter({
+        BKASH_SANDBOX_ENABLED: 'true',
+        BKASH_APP_KEY: 'only-a-key'
+    }), /requires all four bKash sandbox credentials/);
+
+    const env = {
+        BKASH_SANDBOX_ENABLED: 'true',
+        BKASH_APP_KEY: 'key',
+        BKASH_APP_SECRET: 'secret',
+        BKASH_USERNAME: 'merchant',
+        BKASH_PASSWORD: 'password',
+        BKASH_CALLBACK_BASE_URL: 'https://callback.example'
+    };
+    const adapter = createBkashAdapter(env, async url => ({
+        ok: true,
+        json: async () => url.endsWith('/auth/grant-token')
+            ? { statusCode: '0000', id_token: 'token', refresh_token: 'refresh' }
+            : { paymentId: 'provider-id', bKashURL: 'https://attacker.example/checkout' }
+    }));
+    await assert.rejects(() => adapter.createPayment({ id: 'intent', amount: 500, invoiceNumber: 'MED-intent' }), /unexpected checkout response/);
+});
+
+test('Nagad remains a distinct disabled adapter until an authorized API contract is configured', async () => {
+    const nagad = createNagadAdapter();
+    assert.equal(nagad.id, 'nagad');
+    assert.equal(nagad.enabled, false);
+    await assert.rejects(() => nagad.createPayment({}), /not configured/);
+});
+
+test('bKash verification requires matching payment, invoice, amount, BDT sale, completion, and transaction ID', () => {
+    const intent = {
+        id: 'local-intent-id',
+        providerPaymentId: 'provider-payment',
+        invoiceNumber: 'MED-intent',
+        amount: 500
+    };
+    const result = {
+        paymentId: 'provider-payment',
+        merchantInvoice: 'MED-intent',
+        amount: '500.00',
+        currency: 'BDT',
+        intent: 'sale',
+        payerReference: 'MED-local-intent-id',
+        transactionStatus: 'Completed',
+        verificationStatus: 'Complete',
+        trxId: 'provider-transaction'
+    };
+    assert.equal(matchesBkashPayment(intent, result), true);
+    assert.equal(isVerifiedBkashPayment(intent, result), true);
+    for (const altered of [
+        { paymentId: 'different-payment' },
+        { merchantInvoice: 'different-invoice' },
+        { amount: '1.00' },
+        { currency: 'USD' },
+        { intent: 'authorization' },
+        { payerReference: 'MED-another-intent' },
+        { transactionStatus: 'Initiated' },
+        { verificationStatus: 'Incomplete' },
+        { trxId: '' }
+    ]) {
+        const record = { ...result, ...altered };
+        assert.equal(isVerifiedBkashPayment(intent, record), false);
+    }
+});
+
+test('Supabase storage loads and upserts the complete state using the server-only service role key', async () => {
+    const env = {
+        DATABASE_PROVIDER: 'supabase',
+        SUPABASE_URL: 'https://medicare-test.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-secret'
+    };
+    const calls = [];
+    let remoteState = { users: [{ id: 'patient-1' }], visits: [] };
+    const storage = createStorage({
+        env,
+        fetchImpl: async (url, options) => {
+            calls.push({ url, options });
+            if (options.method === 'GET') {
+                return { ok: true, json: async () => [{ payload: remoteState }] };
+            }
+            remoteState = JSON.parse(options.body).payload;
+            return { ok: true };
+        }
+    });
+
+    assert.deepEqual(await storage.load({ users: [], visits: [] }), remoteState);
+    await storage.save({ ...remoteState, health: { 'patient-1': [{ pulse_bpm: 72 }] } });
+    assert.equal(calls.length, 2);
+    assert.match(calls[0].url, /\/rest\/v1\/medicare_state\?id=eq\.true&select=payload$/);
+    assert.match(calls[1].url, /\/rest\/v1\/medicare_state\?on_conflict=id$/);
+    assert.equal(calls[0].options.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal(calls[1].options.headers.Prefer, 'resolution=merge-duplicates,return=minimal');
+    assert.deepEqual(remoteState.health['patient-1'], [{ pulse_bpm: 72 }]);
+});
+
+test('Supabase storage initializes an empty state and fails closed without credentials', async () => {
+    assert.throws(() => createStorage({ env: { DATABASE_PROVIDER: 'supabase' } }), /requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY/);
+    const calls = [];
+    const initial = { users: [], visits: [] };
+    const storage = createStorage({
+        env: {
+            DATABASE_PROVIDER: 'supabase',
+            SUPABASE_URL: 'https://medicare-test.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-key'
+        },
+        fetchImpl: async (url, options) => {
+            calls.push({ url, options });
+            return options.method === 'GET'
+                ? { ok: true, json: async () => [] }
+                : { ok: true };
+        }
+    });
+    assert.equal(await storage.load(initial), initial);
+    assert.equal(calls.length, 2);
+    assert.equal(JSON.parse(calls[1].options.body).id, true);
+});
+
+test('local JSON storage remains explicit and round-trips the Medicare state', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-storage-'));
+    const file = path.join(directory, 'state.json');
+    try {
+        const storage = createStorage({ env: { DATABASE_PROVIDER: 'local' }, localFile: file });
+        const state = { users: [{ username: 'patient' }], visits: [] };
+        assert.deepEqual(await storage.load({ users: [], visits: [] }), { users: [], visits: [] });
+        await storage.save(state);
+        assert.deepEqual(await storage.load({}), state);
+    } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+    }
+});
