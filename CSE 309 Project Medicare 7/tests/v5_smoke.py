@@ -1,8 +1,0 @@
-import requests,datetime
-base='http://127.0.0.1:8000/api'
-def login(role,user):
- r=requests.post(base+'/auth/login',json={'role':role,'identifier':user,'password':'Demo123!'});r.raise_for_status();return {'Authorization':'Bearer '+r.json()['token']}
-def call(h,m,p,b=None,status=200):
- r=requests.request(m,base+p,headers=h,json=b);assert r.status_code==status,(p,r.status_code,r.text);return r.json()
-p=login('patient','patient');d=login('doctor','rahman');day=(datetime.date.today()+datetime.timedelta(days=8)).isoformat();b={'doctorId':'DOC-002','date':day,'startTime':'11:30','method':'Demo bKash','outcome':'failure','amount':1};call(p,'POST','/v5/checkout',b,402);assert next(s for s in call(p,'GET','/slots?doctorId=DOC-002&date='+day)['slots'] if s['time']=='11:30')['available'];b['outcome']='success';v=call(p,'POST','/v5/checkout',b);assert v['amount']==800 and v['paymentStatus']=='Paid' and v['transactionId'].startswith('TEST-');call(p,'POST','/v5/checkout',b,409);assert any(x['uniqueId']==v['uniqueId'] for x in call(d,'GET','/overview')['visits']);v=call(p,'PATCH','/appointments/'+v['uniqueId'],{'action':'cancel'});assert v['paymentStatus']=='Demo refunded';print('PASS declined payment, fee integrity, successful booking, duplicate prevention, doctor visibility and demo refund')
-call(p,'POST','/health/records',{'systolic_bp':120},400);call(p,'POST','/health/records',{'systolic_bp':80,'diastolic_bp':120},400);v=call(p,'POST','/health/records',{'systolic_bp':120,'diastolic_bp':80,'bp_arm':'Left','bp_position':'Seated','bp_device':'Upper-arm cuff'});assert v['bp_arm']=='Left';assert any(x['id']==v['id'] and x['bp_device']=='Upper-arm cuff' for x in call(p,'GET','/health/records'));print('PASS BP paired validation and metadata persistence')

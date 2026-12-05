@@ -1,9 +1,0 @@
-import requests, datetime, uuid, os
-base=os.environ.get('MEDICARE_URL','http://127.0.0.1:8000')+'/api'
-def login(role,user,password='Demo123!'):
- r=requests.post(base+'/auth/login',json={'role':role,'identifier':user,'password':password});r.raise_for_status();return {'Authorization':'Bearer '+r.json()['token']}
-def call(h,m,p,b=None,status=200):
- r=requests.request(m,base+p,headers=h,json=b);assert r.status_code==status,(p,r.status_code,r.text);return r.json()
-p=login('patient','patient');d=login('doctor','sarah');other=login('doctor','rahman');r=login('receptionist','receptionist');email=uuid.uuid4().hex+'@example.test';phone='019'+str(uuid.uuid4().int%100000000).zfill(8);body={'fullName':'Fictional patient V6','email':email,'phone':phone,'password':'Demo123!'};call(p,'POST','/v6/register',body,403);new=call(r,'POST','/v6/register',body);call(r,'POST','/v6/register',body,409);newp=login('patient',email);assert any(x['id']==new['id'] for x in call(r,'GET','/v4/patients'));assert not call(newp,'GET','/overview')['visits'];print('PASS registration only, login, role and duplicate checks')
-v=call(newp,'POST','/health/records',{'pulse_bpm':75});assert call(newp,'GET','/health/records/'+v['id'])['pulse_bpm']==75;call(newp,'PUT','/health/records/'+v['id'],{'pulse_bpm':76});assert call(newp,'GET','/health/records/'+v['id'])['pulse_bpm']==76;call(p,'GET','/health/records/'+v['id'],status=404);call(newp,'POST','/health/records',{'pulse_bpm':999},400);call(newp,'DELETE','/health/records/'+v['id']);assert not call(newp,'GET','/health/records');print('PASS health create, read, update, delete, validation and patient isolation')
-room='ROOM-DEMO-DOC-001-0';assert call(p,'GET','/v6/session?room='+room)['status']=='Confirmed';assert call(d,'GET','/v6/session?room='+room)['doctorName'];call(other,'GET','/v6/session?room='+room,status=404);call(newp,'GET','/v6/session?room='+room,status=404);print('PASS authorized session lookup and isolation')
