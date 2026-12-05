@@ -1,0 +1,1 @@
+const A=CityCareAPI,u=A.getUser(),$=id=>document.getElementById(id),esc=A.escapeHtml;if(!u||!A.getToken()){location.replace('/login.html');throw Error('Login required')}function requireRole(r){if(u.role!==r){location.replace('/portal.html');throw Error('Role required')}}function error(e){if(e.status===401){A.clearSession();location.replace('/login.html')}else alert(e.message)}
