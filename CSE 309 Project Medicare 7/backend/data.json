@@ -290,6 +290,26 @@
       "paymentMethod": "Demo bKash",
       "transactionId": "TEST-e7c24365-f33",
       "paidAt": "2026-12-05T11:43:50.762Z"
+    },
+    {
+      "uniqueId": "a8d926f1-98b8-42c3-9be0-bf159d4392ec",
+      "name": "Demo Patient",
+      "patientAccount": "patient",
+      "doctorId": "DOC-002",
+      "doctorName": "Dr. Rahman",
+      "department": "Cardiology",
+      "date": "2026-12-06",
+      "startTime": "10:00",
+      "status": "Waiting",
+      "consultationMode": "telemedicine",
+      "room_code": "MED-a8d926f1",
+      "complaints": "abc",
+      "amount": 800,
+      "paymentStatus": "Paid",
+      "paymentMode": "Demo",
+      "paymentMethod": "Demo Nagad",
+      "transactionId": "TEST-c6e5797b-127",
+      "paidAt": "2026-12-05T14:03:34.801Z"
     }
   ],
   "health": {
@@ -333,6 +353,34 @@
       "expiresAt": 1796471624537,
       "visitId": "ffb03bdd-2d33-4e31-892b-ccea15398615",
       "transactionId": "TEST-e7c24365-f33"
+    },
+    {
+      "id": "fa926884-56aa-4350-86ea-a90ff836c450",
+      "patientId": "d272b64f-02d0-40c1-831a-2f0d685598e2",
+      "doctorId": "DOC-001",
+      "date": "2026-12-06",
+      "startTime": "10:30",
+      "complaints": "abc",
+      "method": "Demo bKash",
+      "amount": 500,
+      "status": "Failed",
+      "createdAt": "2026-12-05T14:03:16.276Z",
+      "expiresAt": 1796479996276
+    },
+    {
+      "id": "cd454b0a-f909-4384-ac7b-a436443ce4fe",
+      "patientId": "d272b64f-02d0-40c1-831a-2f0d685598e2",
+      "doctorId": "DOC-002",
+      "date": "2026-12-06",
+      "startTime": "10:00",
+      "complaints": "abc",
+      "method": "Demo Nagad",
+      "amount": 800,
+      "status": "Paid",
+      "createdAt": "2026-12-05T14:03:32.664Z",
+      "expiresAt": 1796480012664,
+      "visitId": "a8d926f1-98b8-42c3-9be0-bf159d4392ec",
+      "transactionId": "TEST-c6e5797b-127"
     }
   ],
   "demoSeedV3": true
