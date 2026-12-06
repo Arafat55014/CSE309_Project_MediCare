@@ -2,6 +2,7 @@ import os,sys,tempfile,subprocess,time,socket,pathlib
 import requests
 root=pathlib.Path(__file__).resolve().parents[1]
 subprocess.run(['node','--test',str(root/'tests'/'validation.test.js')],cwd=root,check=True)
+subprocess.run([sys.executable,str(root/'tests'/'vercel_smoke.py')],cwd=root,check=True)
 with tempfile.TemporaryDirectory(prefix='medicare-v8-') as temp:
  with socket.socket() as sock:
   sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]

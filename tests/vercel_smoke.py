@@ -1,0 +1,102 @@
+import datetime
+import http.server
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+import requests
+
+root = pathlib.Path(__file__).resolve().parents[1]
+config = json.loads((root / 'vercel.json').read_text())
+assert config['outputDirectory'] == 'frontend'
+assert (root / 'api' / '[...path].js').is_file()
+assert json.loads((root / 'package.json').read_text())['dependencies']['qrcode']
+
+
+class StaticHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(root / 'frontend'), **kwargs)
+
+    def log_message(self, *_args):
+        pass
+
+
+static_server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), StaticHandler)
+static_port = static_server.server_address[1]
+threading.Thread(target=static_server.serve_forever, daemon=True).start()
+static_base = f'http://127.0.0.1:{static_port}'
+assert 'Healthcare made' in requests.get(static_base + '/', timeout=5).text
+assert 'loginButton' in requests.get(static_base + '/login.html', timeout=5).text
+assert requests.get(static_base + '/css/medicare.css', timeout=5).ok
+assert requests.get(static_base + '/js/api.js', timeout=5).ok
+assert requests.get(static_base + '/telemedicine/demo-pay.html', timeout=5).ok
+static_server.shutdown()
+
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', 0))
+    api_port = sock.getsockname()[1]
+
+with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
+    env = {
+        **os.environ,
+        'NODE_ENV': 'test',
+        'VERCEL': '1',
+        'VERCEL_URL': 'medicare-preview.example.vercel.app',
+        'DATABASE_PROVIDER': 'local',
+        'DATA_FILE': str(pathlib.Path(temp) / 'data.json'),
+        'PORT': str(api_port),
+        'HOST': '127.0.0.1',
+        'APP_BASE_URL': '',
+        'DEMO_PAYMENT_ENABLED': 'true',
+        'PRESENTATION_DEMO_MODE': 'false'
+    }
+    entrypoint = "const http=require('node:http');const handler=require('./api/[...path].js');http.createServer(handler).listen(Number(process.env.PORT),'127.0.0.1');"
+    process = subprocess.Popen(
+        ['node', '-e', entrypoint],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE
+    )
+    api_base = f'http://127.0.0.1:{api_port}'
+    try:
+        for _ in range(100):
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                raise RuntimeError(stderr.decode(errors='replace') + stdout.decode(errors='replace'))
+            try:
+                requests.get(api_base, timeout=0.2)
+                break
+            except requests.RequestException:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError('Vercel API function adapter did not start.')
+
+        login = requests.post(api_base + '/api/auth/login', json={
+            'role': 'patient', 'identifier': 'patient', 'password': 'Demo123!'
+        }, timeout=10)
+        assert login.ok, login.text
+        token = login.json()['token']
+        headers = {'Authorization': 'Bearer ' + token}
+        doctors = requests.get(api_base + '/api/doctors', headers=headers, timeout=10)
+        assert doctors.ok and doctors.json()['doctors'], doctors.text
+
+        date = (datetime.date.today() + datetime.timedelta(days=8)).isoformat()
+        checkout = requests.post(api_base + '/api/qr-payments', headers=headers, json={
+            'doctorId': 'DOC-001', 'date': date, 'startTime': '10:30'
+        }, timeout=10)
+        assert checkout.ok, checkout.text
+        assert checkout.json()['paymentURL'].startswith(
+            'https://medicare-preview.example.vercel.app/telemedicine/demo-pay.html?token='
+        )
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+print('PASS Vercel static output: homepage, login, CSS, JS and mobile payment page')
+print('PASS Vercel catch-all function: authenticated API routes and HTTPS QR base URL')

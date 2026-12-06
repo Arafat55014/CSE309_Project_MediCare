@@ -92,7 +92,22 @@ The regression runners use temporary local JSON files and a mocked Supabase REST
 
 ## Vercel
 
-There was no Vercel configuration in the repository. If an existing Vercel project was configured with the former nested folder as its Root Directory, change **Project Settings → General → Root Directory** to `.` and redeploy. The current backend starts a long-running Node HTTP listener, which is not a Vercel serverless function; a Vercel deployment will need a serverless API adapter or a separate host for the backend. No nonfunctional Vercel configuration was added.
+The repository root is the Vercel project root (`.`). [`vercel.json`](vercel.json) publishes `frontend/` as the static output, so `/` serves the actual `frontend/index.html` and root-relative CSS/JS/image URLs continue to work. Requests under `/api/*` are handled by the catch-all Node function in [the API entrypoint](./api/%5B...path%5D.js), which reuses the backend handler without calling `server.listen()`. Local `npm start` still starts the normal HTTP server.
+
+The root `package.json` and lockfile include the backend's `qrcode` dependency for Vercel's install/build. In Vercel Project Settings, set **Root Directory** to `.`, **Framework Preset** to **Other**, and leave the Build Command at its default/blank value; the output directory is configured as `frontend` in `vercel.json`.
+
+Set these server-side Environment Variables for Preview and Production:
+
+```text
+DATABASE_PROVIDER=supabase
+SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=<server-only-service-role-key>
+DEMO_PAYMENT_ENABLED=true
+```
+
+Set `APP_BASE_URL=https://<your-deployment-domain>` when using a custom/stable domain. If it is unset, QR links use Vercel's `VERCEL_URL` deployment hostname and HTTPS. Never add the service-role key to frontend variables (for example, `NEXT_PUBLIC_*` or `VITE_*`). Apply the Supabase schema before deployment. Vercel's filesystem is not persistent, so `DATABASE_PROVIDER=local` is rejected there; use Supabase for durable accounts, appointments, and demo wallet transactions.
+
+The integration smoke test exercises the Vercel function adapter, static output paths, authenticated API routes, and HTTPS QR base URL using isolated local storage. It does not deploy to Vercel or connect to a live Supabase project. The existing backend keeps an in-memory working model per function instance, so this academic app is not designed for high-concurrency or horizontally scaled production traffic.
 
 ## Medicare dynamic QR demo wallet
 

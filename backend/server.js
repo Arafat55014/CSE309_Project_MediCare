@@ -6,6 +6,7 @@ const QRCode=require('qrcode');
 loadProjectEnv();
 const root=path.resolve(__dirname,'../frontend'), file=path.resolve(process.env.DATA_FILE||path.join(__dirname,'data.json'));
 const storage=createStorage({env:process.env,localFile:file});
+if(process.env.VERCEL==='1'&&process.env.NODE_ENV!=='test'&&process.env.DATABASE_PROVIDER==='local')throw new Error('Vercel requires DATABASE_PROVIDER=supabase; local JSON storage is not durable in serverless functions.');
 const host=String(process.env.HOST||'0.0.0.0').trim();
 const demoPaymentEnabled=process.env.DEMO_PAYMENT_ENABLED!=='false';
 const configuredQrSessionDuration=process.env.NODE_ENV==='test'?Number(process.env.QR_SESSION_TTL_MS||300000):300000;
@@ -222,7 +223,8 @@ function detectLanIPv4(){
 }
 function qrBaseUrl(){
  if(!demoPaymentEnabled)fail(503,'Medicare academic QR payments are disabled');
- const configured=String(process.env.APP_BASE_URL||'').trim();
+ const deploymentHost=process.env.VERCEL_URL||process.env.VERCEL_PROJECT_PRODUCTION_URL;
+ const configured=String(process.env.APP_BASE_URL||(deploymentHost?`https://${deploymentHost}`:'')).trim();
  let parsed;
  if(configured){
   try{parsed=new URL(configured)}catch{fail(500,'APP_BASE_URL must be a valid absolute URL');}
@@ -937,24 +939,46 @@ if(/^\/health\/records(?:\/[^/]+)?$/.test(p)){const rows=db.health[u.id]||=([]);
 fail(404,'Endpoint not found')}
 async function apiWithPersistence(req,url){let result,error;try{result=await api(req,url)}catch(e){error=e}try{await flushPersistence()}catch(e){error=e}if(error)throw error;return result}
 const mime={'.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
-const consultationScheduler=setInterval(()=>{
- if(!db)return;
- let changed=false;
- for(const consultation of db.consultations){
-  const visit=db.visits.find(item=>item.uniqueId===consultation.appointmentId);
-  if(visit)changed=refreshConsultation(consultation,visit)||changed;
- }
- if(changed)persist().catch(error=>console.error('Consultation reminder persistence failed:',error.message));
-},30000);
-consultationScheduler.unref();
+if(process.env.VERCEL!=='1'){
+ const consultationScheduler=setInterval(()=>{
+  if(!db)return;
+  let changed=false;
+  for(const consultation of db.consultations){
+   const visit=db.visits.find(item=>item.uniqueId===consultation.appointmentId);
+   if(visit)changed=refreshConsultation(consultation,visit)||changed;
+  }
+  if(changed)persist().catch(error=>console.error('Consultation reminder persistence failed:',error.message));
+ },30000);
+ consultationScheduler.unref();
+}
 const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',`frame-src 'self' https://${jitsiDomain};`);res.setHeader('Permissions-Policy',`camera=(self "https://${jitsiDomain}"), microphone=(self "https://${jitsiDomain}"), display-capture=(self "https://${jitsiDomain}")`);try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/api/bkash/callback'){if(req.method!=='GET')fail(405,'Method not allowed');const result=await apiWithPersistence(req,url),target='/telemedicine/patient.html?paymentStatus='+encodeURIComponent(result.status)+'&paymentId='+encodeURIComponent(result.paymentId||'');res.writeHead(303,{'Location':target,'Cache-Control':'no-store'});return res.end()}if(url.pathname.startsWith('/api/')){const out=await apiWithPersistence(req,url);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(out))}const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile())fail(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});fs.createReadStream(target).pipe(res)}catch(e){res.writeHead(e.status||500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.status?e.message:'Server error',message:e.status?e.message:'Server error'}))}});
 const port=Number(process.env.PORT||8000);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer between 1 and 65535.');
 if(!host||host.includes('/')||host.includes(' '))throw new Error('HOST must be a hostname or bind address.');
-initializeDatabase().then(()=>server.listen(port,host,()=>{
- console.log(`Medicare listening on http://${host}:${port}`);
- if(demoPaymentEnabled){
-  try{console.log(`QR payment URL base: ${qrBaseUrl()}`);}
-  catch(error){console.warn(`QR payment URL unavailable: ${error.message}`);}
- }
-})).catch(error=>{console.error('Database startup failed:',error.message);process.exitCode=1;});
+let databaseStartupError=null;
+const databaseReady=initializeDatabase().catch(error=>{
+ databaseStartupError=error;
+ console.error('Database startup failed:',error.message);
+});
+if(process.env.VERCEL==='1'){
+ module.exports=async function vercelHandler(req,res){
+  await databaseReady;
+  if(databaseStartupError){
+   res.statusCode=503;
+   res.setHeader('Content-Type','application/json');
+   return res.end(JSON.stringify({error:'Database startup failed'}));
+  }
+  server.emit('request',req,res);
+ };
+}else{
+ databaseReady.then(()=>{
+  if(databaseStartupError){process.exitCode=1;return;}
+  server.listen(port,host,()=>{
+   console.log(`Medicare listening on http://${host}:${port}`);
+   if(demoPaymentEnabled){
+    try{console.log(`QR payment URL base: ${qrBaseUrl()}`);}
+    catch(error){console.warn(`QR payment URL unavailable: ${error.message}`);}
+   }
+  });
+ });
+}
