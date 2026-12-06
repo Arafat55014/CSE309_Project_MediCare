@@ -92,7 +92,7 @@ The regression runners use temporary local JSON files and a mocked Supabase REST
 
 ## Vercel
 
-The repository root is the Vercel project root (`.`). [`vercel.json`](vercel.json) publishes `frontend/` as the static output, so `/` serves the actual `frontend/index.html` and root-relative CSS/JS/image URLs continue to work. Requests under `/api/*` are handled by the catch-all Node function in [the API entrypoint](./api/%5B...path%5D.js), which reuses the backend handler without calling `server.listen()`. Local `npm start` still starts the normal HTTP server.
+The repository root is the Vercel project root (`.`). [`vercel.json`](vercel.json) publishes `frontend/` as the static output, so `/` serves the actual `frontend/index.html` and root-relative CSS/JS/image URLs continue to work. Its explicit `/api/:path*` rewrite sends all API requests to the Node function in [`api/index.js`](api/index.js), preserving the original API route for the backend handler. Local `npm start` still starts the normal HTTP server.
 
 The root `package.json` and lockfile include the backend's `qrcode` dependency for Vercel's install/build. In Vercel Project Settings, set **Root Directory** to `.`, **Framework Preset** to **Other**, and leave the Build Command at its default/blank value; the output directory is configured as `frontend` in `vercel.json`.
 

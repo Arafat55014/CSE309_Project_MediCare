@@ -14,8 +14,14 @@ import requests
 root = pathlib.Path(__file__).resolve().parents[1]
 config = json.loads((root / 'vercel.json').read_text())
 assert config['outputDirectory'] == 'frontend'
-assert (root / 'api' / '[...path].js').is_file()
+assert config['rewrites'] == [{
+    'source': '/api/:path*',
+    'destination': '/api?__api_path=:path*'
+}]
+assert (root / 'api' / 'index.js').is_file()
 assert json.loads((root / 'package.json').read_text())['dependencies']['qrcode']
+assert 'getApiBase() { return \'/api\'; }' in (root / 'frontend' / 'js' / 'api.js').read_text()
+assert 'apiFetch("/auth/login"' in (root / 'frontend' / 'login.html').read_text()
 
 
 class StaticHandler(http.server.SimpleHTTPRequestHandler):
@@ -55,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
         'DEMO_PAYMENT_ENABLED': 'true',
         'PRESENTATION_DEMO_MODE': 'false'
     }
-    entrypoint = "const http=require('node:http');const handler=require('./api/[...path].js');http.createServer(handler).listen(Number(process.env.PORT),'127.0.0.1');"
+    entrypoint = "const http=require('node:http');const handler=require('./api/index.js');http.createServer(handler).listen(Number(process.env.PORT),'127.0.0.1');"
     process = subprocess.Popen(
         ['node', '-e', entrypoint],
         cwd=root,
@@ -77,13 +83,13 @@ with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
         else:
             raise RuntimeError('Vercel API function adapter did not start.')
 
-        login = requests.post(api_base + '/api/auth/login', json={
+        login = requests.post(api_base + '/api?__api_path=auth/login', json={
             'role': 'patient', 'identifier': 'patient', 'password': 'Demo123!'
         }, timeout=10)
         assert login.ok, login.text
         token = login.json()['token']
         headers = {'Authorization': 'Bearer ' + token}
-        doctors = requests.get(api_base + '/api/doctors', headers=headers, timeout=10)
+        doctors = requests.get(api_base + '/api?__api_path=doctors', headers=headers, timeout=10)
         assert doctors.ok and doctors.json()['doctors'], doctors.text
 
         date = (datetime.date.today() + datetime.timedelta(days=8)).isoformat()
@@ -99,4 +105,4 @@ with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
         process.wait(timeout=10)
 
 print('PASS Vercel static output: homepage, login, CSS, JS and mobile payment page')
-print('PASS Vercel catch-all function: authenticated API routes and HTTPS QR base URL')
+print('PASS Vercel /api/* rewrite: POST login, authenticated API routes and HTTPS QR base URL')
