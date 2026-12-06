@@ -19,7 +19,7 @@ The Git repository root is the project root. Keep `.git/` at this level; do not 
 
 ## Run
 
-Node.js 18+ is required. Copy `.env.example` to `.env`, configure the Supabase project URL and server-only service-role key, then apply [`supabase/schema.sql`](supabase/schema.sql) in the Supabase SQL Editor. Start from the repository root:
+Node.js 18+ is required. Copy `.env.example` to `.env`, configure the Supabase project URL and server-only service-role key, then execute [`supabase/setup.sql`](supabase/setup.sql) in the Supabase SQL Editor. This is the complete, dependency-ordered schema; it also enables RLS, grants the backend service role, and requests a PostgREST schema-cache reload. Start from the repository root:
 
 ```sh
 npm start
@@ -37,8 +37,8 @@ The backend automatically loads the repository-root `.env` when started from eit
 
 Do not remove the existing `medicare_state` table. First back up your project, then execute these SQL files manually in this order:
 
-1. [`supabase/migrations/001_backup_legacy_state.sql`](supabase/migrations/001_backup_legacy_state.sql) to copy the legacy row to `medicare_state_backup`.
-2. [`supabase/schema.sql`](supabase/schema.sql) to create the relational schema.
+1. [`supabase/migrations/001_backup_legacy_state.sql`](supabase/migrations/001_backup_legacy_state.sql) to copy the legacy row to `medicare_state_backup` without changing `medicare_state`. Skip this step if the legacy table does not exist.
+2. [`supabase/setup.sql`](supabase/setup.sql) to create the complete relational schema. If PostgREST immediately reports a missing relation, wait briefly for the cache reload and restart the backend.
 
 Then preview and run the importer from the repository root:
 
@@ -47,7 +47,7 @@ npm run migrate:supabase -- --source=supabase --dry-run
 npm run migrate:supabase -- --source=supabase
 ```
 
-To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project; optionally run [`supabase/seed.sql`](supabase/seed.sql) for fictional department names.
+To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project. After `setup.sql`, optionally run [`supabase/seed.sql`](supabase/seed.sql) to add fictional department names; it does not overwrite existing departments or create demo accounts.
 
 ### Demo accounts
 

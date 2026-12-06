@@ -24,11 +24,13 @@ create unique index if not exists users_email_normalized_uq
     on public.users (lower(email)) where email is not null;
 create unique index if not exists users_phone_uq
     on public.users (
-        case
-            when left(regexp_replace(phone, '[^0-9]', '', 'g'), 3) = '880'
-                then '0' || substr(regexp_replace(phone, '[^0-9]', '', 'g'), 4)
-            else regexp_replace(phone, '[^0-9]', '', 'g')
-        end
+        (
+            case
+                when left(regexp_replace(phone, '[^0-9]', '', 'g'), 3) = '880'
+                    then '0' || substr(regexp_replace(phone, '[^0-9]', '', 'g'), 4)
+                else regexp_replace(phone, '[^0-9]', '', 'g')
+            end
+        )
     ) where phone is not null and phone <> '';
 
 create table if not exists public.patients (
@@ -347,6 +349,8 @@ begin
 end;
 $$;
 
+grant usage on schema public to service_role;
+
 do $$
 declare
     table_name text;
@@ -365,3 +369,5 @@ begin
     end loop;
 end;
 $$;
+
+notify pgrst, 'reload schema';

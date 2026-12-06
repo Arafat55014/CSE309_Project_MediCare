@@ -274,6 +274,42 @@ test('Supabase storage initializes an empty state and fails closed without crede
     }), /must use HTTPS/);
 });
 
+test('Supabase startup reports missing schema and service-role permissions without exposing credentials', async () => {
+    const env = {
+        DATABASE_PROVIDER: 'supabase',
+        SUPABASE_URL: 'https://medicare-test.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'test-only-secret'
+    };
+    const missingTableStorage = createStorage({
+        env,
+        fetchImpl: async () => ({
+            ok: false,
+            status: 404,
+            json: async () => ({ code: 'PGRST205' })
+        })
+    });
+    await assert.rejects(
+        missingTableStorage.load({ users: [], visits: [] }),
+        error => error.message.includes('"public.users"')
+            && error.message.includes('supabase/setup.sql')
+            && error.message.includes('schema cache')
+            && !error.message.includes(env.SUPABASE_SERVICE_ROLE_KEY)
+    );
+
+    const permissionStorage = createStorage({
+        env,
+        fetchImpl: async () => ({
+            ok: false,
+            status: 403,
+            json: async () => ({ code: '42501' })
+        })
+    });
+    await assert.rejects(
+        permissionStorage.load({ users: [], visits: [] }),
+        /service_role table\/schema permissions/
+    );
+});
+
 test('local JSON storage remains explicit and round-trips the Medicare state', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-storage-'));
     const file = path.join(directory, 'state.json');

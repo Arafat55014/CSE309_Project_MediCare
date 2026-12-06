@@ -6,7 +6,7 @@ The backend uses service-role PostgREST requests and applies authorization in th
 
 1. Back up the project using Supabase's normal backup facilities.
 2. In SQL Editor, execute `migrations/001_backup_legacy_state.sql`. It copies the legacy JSONB row into `medicare_state_backup` without removing or changing `medicare_state`. If the legacy table does not exist, skip this step.
-3. Execute `schema.sql` to create the relational tables, constraints, indexes, and RLS.
+3. Execute `setup.sql` to create the relational tables, constraints, indexes, functions, triggers, and RLS, then request the PostgREST schema-cache reload. Do not execute both `schema.sql` and `setup.sql`; they contain the same complete schema.
 4. Configure the project-root `.env` using `.env.example`, then preview the remote migration:
 
    ```sh
@@ -28,7 +28,7 @@ For an offline demonstration migration, use `--source=local`. The importer creat
 
 ## Fresh Supabase project
 
-Execute `schema.sql`, optionally execute `seed.sql` for fictional department names, configure `.env`, then start the server. No data migration is needed. On an empty backend, the app initializes its existing fictional demo accounts and visits; `seed.sql` adds only department names and no passwords or patient records.
+Execute `setup.sql`, optionally execute `seed.sql` for fictional department names, configure `.env`, then start the server. No data migration is needed. On an empty backend, the app initializes its existing fictional demo accounts and visits; `seed.sql` adds only department names and no passwords or patient records.
 
 ## Rollback
 

@@ -613,10 +613,24 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                 signal: AbortSignal.timeout(15000)
             });
         } catch {
-            throw new Error(`Unable to connect to Supabase table "${table}".`);
+            throw new Error(`Unable to reach Supabase PostgREST for table "${table}"; check the network and SUPABASE_URL.`);
         }
         if (!response.ok) {
-            const error = new Error(`Supabase ${method} ${table} failed (HTTP ${response.status}). Apply supabase/schema.sql and verify the project URL and service-role key.`);
+            let code = '';
+            try {
+                const body = await response.json();
+                if (typeof body?.code === 'string' && /^[A-Z0-9]+$/.test(body.code)) {
+                    code = `, ${body.code}`;
+                }
+            } catch {
+                // The HTTP status still provides a useful diagnostic when PostgREST returns no JSON.
+            }
+            const guidance = response.status === 404
+                ? ` Table "public.${table}" is missing or not yet in the PostgREST schema cache; apply supabase/setup.sql and allow the schema cache to reload.`
+                : response.status === 401 || response.status === 403
+                    ? ' Verify the server-only SUPABASE_SERVICE_ROLE_KEY and service_role table/schema permissions.'
+                    : ' Apply supabase/setup.sql and verify the project URL and service-role key.';
+            const error = new Error(`Supabase ${method} ${table} failed (HTTP ${response.status}${code}).${guidance}`);
             if (response.status === 409) error.status = 409;
             throw error;
         }
