@@ -6,7 +6,7 @@ The backend uses service-role PostgREST requests and applies authorization in th
 
 1. Back up the project using Supabase's normal backup facilities.
 2. In SQL Editor, execute `migrations/001_backup_legacy_state.sql`. It copies the legacy JSONB row into `medicare_state_backup` without removing or changing `medicare_state`. If the legacy table does not exist, skip this step.
-3. Execute `setup.sql` to create the relational tables, constraints, indexes, functions, triggers, and RLS, then request the PostgREST schema-cache reload. Do not execute both `schema.sql` and `setup.sql`; they contain the same complete schema.
+3. If this is a fresh project or the existing project has only legacy JSONB storage, execute `setup.sql` for the complete relational schema. For an existing earlier relational schema, apply only the missing numbered migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, then `004_dynamic_qr_wallet.sql`. If 002 and 003 are already installed, apply only migration 004. Do not execute both `schema.sql` and `setup.sql`; they contain the same complete schema.
 4. Configure the project-root `.env` using `.env.example`, then preview the remote migration:
 
    ```sh
@@ -24,7 +24,11 @@ The importer preserves the original state table and backup table. It inserts onl
 
 If the project already has the previous 9.1 schema installed, apply `migrations/002_daily_wellness_tracker.sql` after its base schema to add wellness, symptom, laboratory-report, reminder-preference, and clinical-context fields. The current complete `setup.sql` already includes these definitions; do not separately apply migration 002 after it.
 
-For an existing relational 9.1 database that has not yet been updated with virtual consultations, execute `migrations/003_virtual_consultation.sql` after the base schema (and after migration 002 when needed). It creates the consultation, event-history, and reminder-preference tables, adds the non-destructive `presentation_demo` flag to payment intents, enables RLS, and grants access only to `service_role`. Run `verify.sql` in the SQL Editor to confirm the new tables, indexes, and RLS state. A fresh project using the current `setup.sql` does not need migration 003.
+For an existing relational 9.1 database that has not yet been updated with virtual consultations, execute `migrations/003_virtual_consultation.sql` after the base schema (and after migration 002 when needed). It creates the consultation, event-history, and reminder-preference tables, adds the non-destructive `presentation_demo` flag to payment intents, enables RLS, and grants access only to `service_role`.
+
+For an existing project with migrations 002 and 003 already installed, execute `migrations/004_dynamic_qr_wallet.sql`. It adds payment-session, virtual-wallet, and transaction tables plus service-role-only security-definer RPCs. The payment RPC locks the session and wallet while validating ownership, expiry, server-stored fee, available balance, and payment state; a successful deduction, transaction record, and appointment confirmation commit together. It does not drop or truncate tables or modify existing appointment/payment rows. It enables RLS, restricts table access to `service_role`, and notifies PostgREST to reload its schema cache. After the migration, run `verify.sql` in the SQL Editor to inspect the consultation and QR-wallet tables, indexes, and RLS state.
+
+Do not apply incremental migrations after the current complete `setup.sql`; a fresh project needs only `setup.sql`.
 
 ## Local JSON source
 
@@ -32,7 +36,7 @@ For an offline demonstration migration, use `--source=local`. The importer creat
 
 ## Fresh Supabase project
 
-Execute `setup.sql`, optionally execute `seed.sql` for fictional department names, configure `.env`, then start the server. No data migration is needed. On an empty backend, the app initializes its existing fictional demo accounts and visits; `seed.sql` adds only department names and no passwords or patient records.
+Execute `setup.sql`, optionally execute `seed.sql` for fictional department names, configure `.env`, then start the server. No data migration is needed. On an empty backend, the app initializes its existing fictional demo accounts and visits; `seed.sql` adds only department names and no passwords or patient records. A patient's virtual wallet is initialized to BDT 5,000 of non-redeemable fictional credits when first used.
 
 ## Rollback
 
@@ -49,6 +53,8 @@ The importer never drops, truncates, or modifies `medicare_state` or `medicare_s
 - Messages reference their appointment.
 - A consultation is unique per telemedicine appointment; its Jitsi room identifier is unique and room URLs are released only through authorized, time-checked API calls.
 - Consultation events retain schedule and status history; reminder preferences belong to the authenticated user.
+- A payment session references one appointment and one payment intent; its random payment token is stored only as a SHA-256 hash.
+- Each patient has at most one demo wallet. Wallet transactions reference the wallet, payment session, and appointment where applicable; database row locks prevent duplicate or concurrent deductions.
 
 ```mermaid
 erDiagram
@@ -72,4 +78,9 @@ erDiagram
     USERS ||--o{ NOTIFICATIONS : receives
     APPOINTMENTS ||--o{ CONSULTATION_MESSAGES : contains
     USERS ||--o{ PAYMENT_INTENTS : pays
+    APPOINTMENTS ||--o{ PAYMENT_SESSIONS : authorizes
+    PAYMENT_INTENTS ||--o| PAYMENT_SESSIONS : backs
+    USERS ||--o| DEMO_WALLETS : owns
+    DEMO_WALLETS ||--o{ DEMO_WALLET_TRANSACTIONS : records
+    PAYMENT_SESSIONS ||--o| DEMO_WALLET_TRANSACTIONS : settles
 ```

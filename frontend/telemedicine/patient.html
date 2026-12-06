@@ -8,16 +8,10 @@
     <title>Telemedicine | Medicare</title>
     <style>
         .checkout{background:#f0faf7;border:1px solid #c9e6e0;border-radius:16px;padding:20px;margin:16px 0}
-        .checkout select{width:100%}.checkout h3{margin:0}.checkout strong{font-size:24px;color:#087f78}
+        .checkout h3{margin:0}.checkout strong{font-size:20px;color:#087f78}
         .checkout-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 18px;margin:14px 0}
         .checkout-details p{margin:0}.bkash-pay{background:#d91469;color:white;font-weight:700;border-radius:10px;padding:13px 20px}
-        .bkash-pay:hover{background:#b81058}.checkout-warning{border-left:4px solid #d91469;padding:10px 12px;background:#fff7fa}
-        .demo-pending{border:1px solid #e8c5d5;border-radius:14px;background:#fff8fb;padding:18px;margin:14px 0}
-        .demo-pending[hidden]{display:none}
-        .demo-code{display:grid;gap:6px;border:1px dashed #d91469;border-radius:12px;padding:14px;background:#fff}
-        .demo-code strong{font:700 28px/1.2 ui-monospace,monospace;letter-spacing:5px}
-        .demo-pending input{max-width:220px;padding:10px}
-        .demo-receipt-warning{padding:12px;border:1px solid #dfb44e;background:#fff8df;border-radius:8px;font-weight:700}
+        .bkash-pay:hover{background:#b81058}.checkout-warning{border-left:4px solid #087f78;padding:10px 12px;background:#f4fffc}
         .consultation-tabs{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
         .consultation-tabs a{padding:9px 14px;border:1px solid #c9e6e0;border-radius:999px;background:#fff;color:#087f78;font-weight:650;text-decoration:none}
         .consultation-card{display:grid;grid-template-columns:68px 1fr;gap:14px;padding:16px;border:1px solid #dce9e7;border-radius:14px;margin:12px 0;background:#fff}
@@ -25,14 +19,8 @@
         .consultation-countdown{font-variant-numeric:tabular-nums;font-weight:700;color:#087f78}
         #createPresentationDemo[hidden]{display:none}
         #slots button:focus{outline:3px solid #087f78}
-        .wallets{border:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-        .wallets legend{font-weight:650;margin-bottom:8px}
-        .wallet{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px;border:2px solid #dce9e7;border-radius:14px;padding:17px;background:white;cursor:pointer;margin:0}
-        .wallet:has(input:checked){border-color:#087f78;background:#f0faf7}.wallet b{font-size:21px}
-        .wallet small{grid-column:2;color:#60787e}.bkash b{color:#d91469}.nagad b{color:#c95420}
-        dialog{border:1px solid #d9e8e5;border-radius:18px;padding:26px;max-width:min(500px,90vw);color:#18333b}
-        dialog::backdrop{background:#103e4380}
-        @media(max-width:480px){.wallets{grid-template-columns:1fr}}
+        .wallet-summary{padding:12px 14px;border:1px solid #c9e6e0;border-radius:12px;background:white}
+        .wallet-summary strong{font-variant-numeric:tabular-nums}
     </style>
 </head>
 <body>
@@ -64,52 +52,21 @@
                     <label>Available slots (Bangladesh time)</label>
                     <div class="actions" id="slots"></div>
                     <p id="chosen" class="muted"></p>
-                    <label for="reason">Reason for consultation</label>
-                    <textarea id="reason" required placeholder="Brief reason (fictional demo data)"></textarea>
                     <div class="checkout">
-                        <h3>Payment checkout <span class="tag" id="paymentMode">Loading methods…</span></h3>
+                        <h3>Medicare QR Checkout <span class="tag" id="paymentMode">Academic Demo Mode</span></h3>
                         <div class="checkout-details">
                             <p>Doctor: <strong id="checkoutDoctor">Select a doctor</strong></p>
                             <p>Appointment: <strong id="checkoutAppointment">Choose a date and time</strong></p>
                             <p>Consultation fee: <strong id="fee">—</strong></p>
                         </div>
-                        <fieldset class="wallets" id="paymentMethods">
-                            <legend>Select a payment method</legend>
-                        </fieldset>
-                        <p class="muted">No real wallet number, PIN or OTP is needed for this presentation. Medicare never requests or stores wallet credentials.</p>
-                        <button type="button" class="bkash-pay" id="payWithBkash" disabled>Pay with bKash</button>
-                        <p class="muted" id="paymentHelp">Medicare’s academic simulator never requests wallet credentials.</p>
+                        <p class="wallet-summary">Available non-redeemable demo credits: <strong id="walletBalance">Loading…</strong></p>
+                        <p class="checkout-warning">Academic simulation only. Medicare QR Demo Wallet uses fictional test credits; no real wallet credentials or money are involved.</p>
+                        <button type="button" class="bkash-pay" id="startQrPayment" disabled>Create Dynamic QR Payment</button>
+                        <p class="muted" id="paymentHelp" role="status">Choose an available appointment slot to continue.</p>
                     </div>
                     <p id="presentationDemoHelp" class="muted" hidden>Restricted fictional appointment for authorized presentation accounts.</p>
-                    <button id="createPresentationDemo" type="button" class="secondary" hidden disabled>Create a 3-minute presentation appointment</button>
-                    <button id="submit" disabled>Continue with selected payment method</button>
+                    <button id="createPresentationDemo" type="button" class="secondary" hidden disabled>Create a 3-minute presentation appointment with QR payment</button>
                     <p id="message" role="status" aria-live="polite"></p>
-                    <section class="demo-pending" id="demoPending" hidden>
-                        <h3>Medicare Academic Payment Simulator</h3>
-                        <p id="demoPendingDetails"></p>
-                        <p class="checkout-warning">Fictional demonstration only. No real money is processed. Do not enter a real wallet number, PIN, password, or OTP.</p>
-                        <p>Fictional demo wallet identifier: <strong id="demoWalletIdentifier">—</strong></p>
-                        <div class="demo-code"><span>Simulated verification code (shown for this demonstration)</span><strong id="demoVerificationCode">------</strong></div>
-                        <p class="muted">This is not an SMS, real OTP, or official bKash verification.</p>
-                        <label for="demoCodeInput">Enter the displayed demo code</label>
-                        <input id="demoCodeInput" type="text" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}">
-                        <div class="actions">
-                            <button type="button" id="verifyDemoCode">Verify demo code</button>
-                            <button type="button" class="secondary" id="cancelPendingPayment">Cancel demo payment</button>
-                        </div>
-                        <p id="demoVerifyMessage" role="status" aria-live="polite"></p>
-                        <p id="demoPaymentSuccess" hidden><strong>Payment Successful</strong> · Simulated academic demonstration only · <span id="demoTransactionId"></span></p>
-                        <button type="button" class="secondary" id="printDemoReceipt" hidden>Print demo receipt</button>
-                    </section>
-                    <dialog id="paymentDialog">
-                        <h2 id="payTitle">Payment checkout</h2>
-                        <p id="payDetails"></p>
-                        <div class="actions">
-                            <button type="button" id="paySuccess">Simulate Payment Success (Demo Only)</button>
-                            <button type="button" class="secondary" id="payFail">Simulate failure</button>
-                            <button type="button" class="secondary" id="payCancel">Cancel</button>
-                        </div>
-                    </dialog>
                 </form>
             </section>
             <section class="panel" id="upcoming">
@@ -133,6 +90,8 @@
             <section class="panel">
                 <h2>Payment history</h2>
                 <div id="payments"></div>
+                <h3>Demo wallet activity</h3>
+                <div id="walletTransactions"></div>
             </section>
             <p class="muted">Academic prototype · fictional records only.</p>
         </main>
@@ -141,6 +100,6 @@
     <script src="/js/module.js"></script>
     <script src="/js/navigation.js"></script>
     <script src="/js/legacy-nav.js"></script>
-    <script src="/telemedicine/payment.js"></script>
+    <script src="/telemedicine/qr-payment.js"></script>
 </body>
 </html>

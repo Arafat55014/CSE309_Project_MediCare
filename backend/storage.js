@@ -24,6 +24,9 @@ const TABLES = [
     { name: 'medicine_logs', key: 'id' },
     { name: 'doctor_slots', key: 'id' },
     { name: 'payment_intents', key: 'id' },
+    { name: 'payment_sessions', key: 'id' },
+    { name: 'demo_wallets', key: 'id' },
+    { name: 'demo_wallet_transactions', key: 'id' },
     { name: 'notifications', key: 'id' },
     { name: 'doctor_catalogs', key: 'doctor_id' },
     { name: 'consultation_messages', key: 'id' }
@@ -38,10 +41,11 @@ const firstTime = value => typeof value === 'string' ? value.slice(0, 5) : value
 const timestampKeys = new Set([
     'created_at', 'paid_at', 'expires_at', 'measured_at', 'scheduled_at',
     'scheduled_end_at', 'doctor_joined_at', 'patient_joined_at', 'started_at',
-    'ended_at', 'previous_scheduled_at'
+    'ended_at', 'previous_scheduled_at', 'completed_at'
 ]);
 const numericKeys = new Set([
     'amount', 'consultation_fee', 'age', 'experience_years', 'remaining_stock',
+    'virtual_balance', 'balance_before', 'balance_after',
     'source_index', 'item_index', 'systolic_bp', 'diastolic_bp', 'pulse_bpm',
     'glucose_mgdl', 'spo2_pct', 'temperature_c', 'height_cm', 'weight_kg',
     'sleep_minutes', 'water_amount', 'activity_minutes'
@@ -399,6 +403,42 @@ function toRows(state) {
         expires_at: new Date(Number(intent.expiresAt)).toISOString(),
         paid_at: intent.paidAt || null
     }));
+    rows.payment_sessions = (state.paymentSessions || []).map(session => ({
+        id: String(session.id),
+        appointment_id: String(session.appointmentId),
+        patient_id: String(session.patientId),
+        payment_intent_id: String(session.paymentIntentId),
+        amount: Number(session.amount),
+        token_hash: session.tokenHash,
+        payment_reference: session.paymentReference,
+        status: session.status,
+        expires_at: new Date(Number(session.expiresAt)).toISOString(),
+        created_at: session.createdAt,
+        updated_at: session.updatedAt,
+        completed_at: session.completedAt || null,
+        transaction_id: session.transactionId || null
+    }));
+    rows.demo_wallets = (state.demoWallets || []).map(wallet => ({
+        id: String(wallet.id),
+        user_id: String(wallet.userId),
+        virtual_balance: Number(wallet.virtualBalance),
+        currency: wallet.currency || 'BDT',
+        created_at: wallet.createdAt,
+        updated_at: wallet.updatedAt
+    }));
+    rows.demo_wallet_transactions = (state.demoWalletTransactions || []).map(transaction => ({
+        id: String(transaction.id),
+        wallet_id: String(transaction.walletId),
+        payment_session_id: transaction.paymentSessionId || null,
+        appointment_id: transaction.appointmentId || null,
+        transaction_reference: transaction.transactionReference,
+        transaction_type: transaction.type,
+        amount: Number(transaction.amount),
+        balance_before: Number(transaction.balanceBefore),
+        balance_after: Number(transaction.balanceAfter),
+        status: transaction.status,
+        created_at: transaction.createdAt
+    }));
     rows.notifications = Object.entries(state.notices || {}).flatMap(([userId, notices]) =>
         (notices || []).map(notice => ({
             id: String(notice.id),
@@ -452,6 +492,9 @@ function fromRows(rows, initialState) {
         availability: {},
         notices: {},
         paymentIntents: [],
+        paymentSessions: [],
+        demoWallets: [],
+        demoWalletTransactions: [],
         consultations: [],
         consultationEvents: [],
         consultationReminderPreferences: {},
@@ -737,6 +780,42 @@ function fromRows(rows, initialState) {
             ...(row.paid_at ? { paidAt: row.paid_at } : {})
         });
     }
+    state.paymentSessions = rows.payment_sessions.map(row => ({
+        id: row.id,
+        appointmentId: row.appointment_id,
+        patientId: row.patient_id,
+        paymentIntentId: row.payment_intent_id,
+        amount: Number(row.amount),
+        tokenHash: row.token_hash,
+        paymentReference: row.payment_reference,
+        status: row.status,
+        expiresAt: Date.parse(row.expires_at),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+        ...(row.transaction_id ? { transactionId: row.transaction_id } : {})
+    }));
+    state.demoWallets = rows.demo_wallets.map(row => ({
+        id: row.id,
+        userId: row.user_id,
+        virtualBalance: Number(row.virtual_balance),
+        currency: row.currency,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+    }));
+    state.demoWalletTransactions = rows.demo_wallet_transactions.map(row => ({
+        id: row.id,
+        walletId: row.wallet_id,
+        paymentSessionId: row.payment_session_id,
+        appointmentId: row.appointment_id,
+        transactionReference: row.transaction_reference,
+        type: row.transaction_type,
+        amount: Number(row.amount),
+        balanceBefore: Number(row.balance_before),
+        balanceAfter: Number(row.balance_after),
+        status: row.status,
+        createdAt: row.created_at
+    }));
     for (const row of rows.notifications) {
         (state.notices[row.recipient_id] ||= []).push({
             id: row.id,
@@ -868,6 +947,46 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
         }
     }
 
+    async function rpc(name, payload) {
+        let response;
+        try {
+            response = await fetchImpl(`${projectUrl}/rest/v1/rpc/${name}`, {
+                method: 'POST',
+                headers: {
+                    apikey: serviceRoleKey,
+                    Authorization: `Bearer ${serviceRoleKey}`,
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(payload),
+                signal: AbortSignal.timeout(15000)
+            });
+        } catch {
+            throw new Error(`Unable to reach Supabase RPC "${name}"; check the network and SUPABASE_URL.`);
+        }
+        if (!response.ok) {
+            let detail = '';
+            let databaseCode = '';
+            try {
+                const body = await response.json();
+                if (typeof body?.code === 'string' && /^[A-Z0-9]+$/.test(body.code)) {
+                    detail = ` (${body.code})`;
+                    databaseCode = body.code;
+                }
+            } catch {
+                // Preserve the HTTP status when PostgREST returns no JSON body.
+            }
+            const error = new Error(`Supabase RPC ${name} failed (HTTP ${response.status}${detail}). Verify migration 004 and service_role function permissions.`);
+            if (databaseCode === '23505') error.status = 409;
+            throw error;
+        }
+        try {
+            return await response.json();
+        } catch {
+            throw new Error(`Supabase RPC "${name}" returned an invalid response.`);
+        }
+    }
+
     async function read() {
         const results = [];
         for (let offset = 0; offset < TABLES.length; offset += 4) {
@@ -955,6 +1074,7 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
         },
         save,
         merge,
+        rpc,
         validateMerge(state) {
             planMerge(state);
         }

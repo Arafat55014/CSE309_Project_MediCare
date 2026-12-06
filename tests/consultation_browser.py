@@ -9,7 +9,7 @@ with sync_playwright() as p:
         options['executable_path'] = '/usr/bin/chromium'
     browser = p.chromium.launch(**options)
     page = browser.new_page()
-    page.set_default_timeout(8000)
+    page.set_default_timeout(10000)
     page.on('pageerror', lambda error: print('BROWSER ERROR', error, flush=True))
     page.add_init_script("""
         window.__lastJitsi = null;
@@ -39,25 +39,39 @@ with sync_playwright() as p:
     login('patient', 'patient', '/health_tracker/health_tracker.html')
     page.locator('.med-nav').get_by_text('Telemedicine', exact=True).click()
     page.wait_for_selector('#doctors .doctor-card')
-    page.locator('#paymentMode').get_by_text('Academic payment simulator').wait_for()
     page.locator('#doctors .doctor-card').filter(has_text='Rahman').get_by_role(
         'button', name='View slots'
     ).click()
-    demo_button = page.locator('#createPresentationDemo')
-    demo_button.wait_for(state='visible')
+    page.locator('#createPresentationDemo').wait_for(state='visible')
     page.wait_for_function("!document.querySelector('#createPresentationDemo').disabled")
     page.click('#createPresentationDemo')
-    page.wait_for_selector('#demoPending:not([hidden])')
-    assert 'Fictional presentation appointment' in page.locator('#presentationDemoHelp').inner_text()
-    assert 'Dr. Rahman' in page.locator('#demoPendingDetails').inner_text()
-    code = page.locator('#demoVerificationCode').inner_text()
-    assert len(code) == 6 and code.isdigit()
-    page.fill('#demoCodeInput', code)
-    page.click('#verifyDemoCode')
-    page.wait_for_selector('#demoPaymentSuccess:not([hidden])')
-    assert page.locator('#demoTransactionId').inner_text().startswith('Transaction ID: TEST-')
+    page.wait_for_url('**/telemedicine/qr-checkout.html?id=*')
+    checkout = page.evaluate("JSON.parse(sessionStorage.getItem('medicareQrCheckout'))")
+    assert checkout['paymentURL'].startswith(base + '/telemedicine/demo-pay.html?token=')
+    assert 'ACADEMIC DEMO MODE' in page.locator('.academic-label').inner_text()
+
+    mobile_context = browser.new_context(viewport={'width': 390, 'height': 844})
+    mobile = mobile_context.new_page()
+    mobile.set_default_timeout(10000)
+    mobile.goto(checkout['paymentURL'])
+    mobile.wait_for_url('**/login.html?returnTo=*')
+    mobile.select_option('#role', 'patient')
+    mobile.fill('#identifier', 'patient')
+    mobile.fill('#password', 'Demo123!')
+    mobile.click('#loginButton')
+    mobile.wait_for_url('**/telemedicine/demo-pay.html?token=*')
+    mobile.wait_for_selector('#confirmPayment:not([disabled])')
+    assert mobile.locator('.brand').inner_text() == '✚ Medicare Demo Wallet'
+    assert 'Doctor' not in mobile.locator('main').inner_text()
+    mobile.click('#confirmPayment')
+    mobile.get_by_text('Payment Successful · Medicare demo wallet transaction confirmed.', exact=True).wait_for()
+    page.get_by_text('Payment Successful', exact=False).wait_for()
+    assert 'Jitsi consultation room is ready' in page.locator('#roomStatus').inner_text()
+
+    page.goto(base + '/telemedicine/patient.html')
+    page.wait_for_selector('#upcomingConsultations .consultation-card')
     assert page.locator('#upcomingConsultations').get_by_text('Scheduled', exact=False).count() > 0
-    print('PASS patient creates and verifies the restricted scheduled presentation appointment', flush=True)
+    print('PASS patient creates and confirms the short-notice presentation appointment with the two-device QR wallet', flush=True)
 
     consultation = page.evaluate("""async () => {
         const rows = await CityCareAPI.apiFetch('/consultations/upcoming');
@@ -97,4 +111,5 @@ with sync_playwright() as p:
     assert doctor_room['options']['userInfo']['displayName'] == 'Medicare Doctor'
     print('PASS assigned doctor sees the same scheduled room and joins through the Jitsi frame', flush=True)
 
+    mobile_context.close()
     browser.close()

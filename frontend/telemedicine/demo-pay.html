@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="stylesheet" href="/css/medicare.css">
+    <title>Medicare Demo Wallet</title>
+    <style>
+        body{padding:18px}
+        .mobile-payment{max-width:560px;margin:6vh auto}
+        .brand{color:#087f78;font-size:24px;font-weight:800}
+        .academic-label{display:inline-block;padding:7px 12px;border-radius:20px;background:#fff2cf;color:#76570d;font-size:12px;font-weight:750;margin:18px 0}
+        .payment-total{font-size:30px;color:#087f78;font-weight:800;margin:18px 0}
+        .detail{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #e8eeee}
+        .detail span:first-child{color:#60787e}
+        .status{padding:12px;background:#edf6f5;border-radius:10px;margin:18px 0}
+        .status[data-state=Completed]{background:#e5f7ea;color:#155d31}
+        .status[data-state=Failed],.status[data-state=Cancelled],.status[data-state=Expired]{background:#fff0ed;color:#922e24}
+        .actions button,.actions a{flex:1;text-align:center}
+        [hidden]{display:none!important}
+        @media(min-width:700px){body{padding:28px}.mobile-payment{margin:8vh auto}}
+    </style>
+</head>
+<body>
+    <main class="panel mobile-payment">
+        <div class="brand">✚ Medicare Demo Wallet</div>
+        <span class="academic-label">ACADEMIC SIMULATION · NON-REDEEMABLE TEST CREDITS</span>
+        <h1>Review demo payment</h1>
+        <p class="muted">No real wallet account, phone number, PIN, password, or OTP is used.</p>
+        <div class="detail"><span>Merchant</span><strong>Medicare</strong></div>
+        <div class="detail"><span>Payment reference</span><strong id="reference">Loading…</strong></div>
+        <div class="payment-total" id="amount">—</div>
+        <div class="detail"><span>Available virtual balance</span><strong id="balance">—</strong></div>
+        <div class="detail"><span>Remaining after payment</span><strong id="balanceAfter">—</strong></div>
+        <p id="paymentStatus" class="status" data-state="Pending" role="status" aria-live="polite">Checking payment session…</p>
+        <div class="actions">
+            <button type="button" id="confirmPayment" disabled>Confirm Test Payment</button>
+            <button type="button" class="secondary" id="cancelPayment">Cancel</button>
+        </div>
+        <button type="button" class="secondary" id="printReceipt" hidden>Print Demo Receipt</button>
+        <p class="muted">Test credits have no monetary value and cannot be transferred, deposited, or withdrawn. This is not a real bKash or Nagad checkout.</p>
+        <a class="btn secondary" href="/telemedicine/patient.html">Return to Medicare</a>
+    </main>
+    <script src="/js/api.js"></script>
+    <script src="/telemedicine/demo-pay.js"></script>
+</body>
+</html>

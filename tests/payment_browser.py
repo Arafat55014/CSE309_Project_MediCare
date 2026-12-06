@@ -8,66 +8,96 @@ with sync_playwright() as p:
     if os.path.exists('/usr/bin/chromium'):
         options['executable_path'] = '/usr/bin/chromium'
     browser = p.chromium.launch(**options)
-    page = browser.new_page()
-    page.set_default_timeout(8000)
-    page.goto(base + '/login.html')
-    page.select_option('#role', 'patient')
-    page.fill('#identifier', 'patient')
-    page.fill('#password', 'Demo123!')
-    page.click('#loginButton')
-    page.wait_for_url('**/health_tracker/health_tracker.html')
-    page.locator('.med-nav').get_by_text('Telemedicine', exact=True).click()
-    page.wait_for_selector('#doctors .doctor-card')
-    assert page.locator('#paymentMode').inner_text() == 'Academic payment simulator'
-    assert page.locator('#payWithBkash').inner_text() == 'Start Demo Payment'
-    assert 'never requests wallet credentials' in page.locator('#paymentHelp').inner_text()
-    assert page.locator('input[type=password]').count() == 0
+    desktop = browser.new_page()
+    desktop.set_default_timeout(10000)
+    desktop.on('pageerror', lambda error: print('DESKTOP BROWSER ERROR', error, flush=True))
 
-    doctor = page.locator('#doctors .doctor-card').first
+    def login(page, username='patient'):
+        if not page.url.startswith(base + '/login.html'):
+            page.goto(base + '/login.html')
+        page.select_option('#role', 'patient')
+        page.fill('#identifier', username)
+        page.fill('#password', 'Demo123!')
+        page.click('#loginButton')
+
+    login(desktop)
+    desktop.wait_for_url('**/health_tracker/health_tracker.html')
+    desktop.locator('.med-nav').get_by_text('Telemedicine', exact=True).click()
+    desktop.wait_for_selector('#doctors .doctor-card')
+    assert 'Academic Demo Mode' in desktop.locator('#paymentMode').inner_text()
+    assert 'non-redeemable' in desktop.locator('#walletBalance').inner_text()
+    assert desktop.locator('input[type=password]').count() == 0
+
+    doctor = desktop.locator('#doctors .doctor-card').first
     doctor_name = doctor.locator('h3').inner_text()
+    fee = doctor.locator('strong').first.inner_text()
     doctor.get_by_role('button', name='View slots').click()
-    page.locator('#slots button:not([disabled])').first.click()
-    page.fill('#reason', 'Fictional academic telemedicine payment demonstration')
-    page.click('#payWithBkash')
-    page.wait_for_selector('#demoPending:not([hidden])')
+    desktop.locator('#slots button:not([disabled])').first.click()
+    desktop.wait_for_function("!document.querySelector('#startQrPayment').disabled")
+    desktop.click('#startQrPayment')
+    desktop.wait_for_url('**/telemedicine/qr-checkout.html?id=*')
+    desktop.wait_for_selector('#paymentQr[src^="data:image/png;base64,"]')
+    assert 'ACADEMIC DEMO MODE' in desktop.locator('.academic-label').inner_text()
+    assert desktop.locator('#doctorName').inner_text() == doctor_name
+    assert fee.replace('৳', 'BDT ') in desktop.locator('#amount').inner_text()
+    assert 'Waiting for payment' in desktop.locator('#paymentStatus').inner_text()
 
-    details = page.locator('#demoPendingDetails').inner_text()
-    assert doctor_name in details and 'Consultation fee: ৳' in details, details
-    assert page.locator('#demoWalletIdentifier').inner_text() == 'MEDICARE-DEMO-WALLET-001'
-    code = page.locator('#demoVerificationCode').inner_text()
-    assert len(code) == 6 and code.isdigit()
-    assert page.locator('#demoPaymentSuccess').is_hidden()
+    checkout = desktop.evaluate("JSON.parse(sessionStorage.getItem('medicareQrCheckout'))")
+    assert checkout['paymentURL'].startswith(base + '/telemedicine/demo-pay.html?token=')
+    assert checkout['qrDataUrl'].startswith('data:image/png;base64,')
+    assert desktop.locator('#paymentUrl').inner_text() == checkout['paymentURL']
+    assert desktop.locator('#openPaymentPage').get_attribute('href') == checkout['paymentURL']
+    assert desktop.locator('#openPaymentPage').is_visible()
+    assert desktop.locator('#copyPaymentLink').is_enabled()
+    desktop.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=base)
+    desktop.click('#copyPaymentLink')
+    desktop.get_by_text('Payment link copied.', exact=True).wait_for()
+    assert desktop.evaluate('navigator.clipboard.readText()') == checkout['paymentURL']
 
-    page.fill('#demoCodeInput', '000000' if code != '000000' else '000001')
-    page.click('#verifyDemoCode')
-    page.get_by_text('The demo code does not match', exact=True).wait_for()
-    assert page.locator('#demoPaymentSuccess').is_hidden()
+    mobile_context = browser.new_context(viewport={'width': 390, 'height': 844})
+    mobile = mobile_context.new_page()
+    mobile.set_default_timeout(10000)
+    mobile.on('pageerror', lambda error: print('MOBILE BROWSER ERROR', error, flush=True))
+    mobile.goto(checkout['paymentURL'])
+    mobile.wait_for_url('**/login.html?returnTo=*')
+    login(mobile)
+    mobile.wait_for_url('**/telemedicine/demo-pay.html?token=*')
+    mobile.wait_for_selector('#confirmPayment:not([disabled])')
+    assert mobile.locator('.brand').inner_text() == '✚ Medicare Demo Wallet'
+    assert checkout['paymentReference'] in mobile.locator('#reference').inner_text()
+    assert 'BDT ' in mobile.locator('#amount').inner_text()
+    assert 'Doctor' not in mobile.locator('main').inner_text()
+    assert mobile.locator('input').count() == 0
 
-    page.fill('#demoCodeInput', code)
-    page.click('#verifyDemoCode')
-    page.wait_for_selector('#demoPaymentSuccess:not([hidden])')
-    transaction_text = page.locator('#demoTransactionId').inner_text()
-    transaction_id = transaction_text.removeprefix('Transaction ID: ')
-    assert transaction_id.startswith('TEST-'), transaction_id
-    assert 'appointment is confirmed in Medicare' in page.locator('#demoVerifyMessage').inner_text()
+    mobile.click('#confirmPayment')
+    mobile.get_by_text('Payment Successful · Medicare demo wallet transaction confirmed.', exact=True).wait_for()
+    desktop.get_by_text('Payment Successful', exact=False).wait_for()
+    assert 'MEDQR-TXN-' in desktop.locator('#paymentStatus').inner_text()
+    assert 'Jitsi consultation room is ready' in desktop.locator('#roomStatus').inner_text()
 
-    payment = page.evaluate("""async transactionId => {
-        const payments = await CityCareAPI.apiFetch('/v7/payments');
-        return payments.find(item => item.transactionId === transactionId);
-    }""", transaction_id)
-    assert payment and payment['status'] == 'Paid' and payment['mode'] == 'demo'
-    visit = page.evaluate("""async transactionId => {
+    state = desktop.evaluate("""async () => {
+        const payments = await CityCareAPI.apiFetch('/qr-payments');
+        const payment = payments.find(row => row.paymentReference === document.querySelector('#paymentReference').textContent);
         const overview = await CityCareAPI.apiFetch('/overview');
-        return overview.visits.find(item => item.transactionId === transactionId);
-    }""", transaction_id)
-    assert visit and visit['status'] == 'Confirmed' and visit['paymentStatus'] == 'Paid'
+        const visit = overview.visits.find(row => row.uniqueId === payment.id || row.transactionId === payment.transactionId);
+        const activity = await CityCareAPI.apiFetch('/demo-wallet/transactions');
+        const consultation = await CityCareAPI.apiFetch('/consultations/upcoming');
+        return {payment, visit, activity, consultation};
+    }""")
+    assert state['payment']['status'] == 'Completed'
+    assert state['payment']['transactionId'].startswith('MEDQR-TXN-')
+    assert any(item['status'] == 'Completed' for item in state['activity'])
+    assert any(item['appointmentId'] == checkout['appointmentId'] for item in state['consultation'])
 
-    with page.expect_popup() as popup_info:
-        page.click('#printDemoReceipt')
+    with mobile.expect_popup() as popup_info:
+        mobile.click('#printReceipt')
     receipt = popup_info.value
     receipt.wait_for_load_state()
-    assert 'academic demonstration only' in receipt.locator('body').inner_text()
-    assert transaction_id in receipt.locator('body').inner_text()
-    assert 'not verified by bKash' in receipt.locator('body').inner_text()
-    print('PASS academic bKash simulator code verification, persisted payment, confirmed appointment and printable demo receipt', flush=True)
+    text = receipt.locator('body').inner_text()
+    assert 'Academic simulation only. No real money was transferred.' in text
+    assert state['payment']['transactionId'] in text
+    assert 'Medicare QR Demo Wallet' in text
+    print('PASS two-device Medicare QR checkout, authenticated virtual-wallet confirmation, desktop polling, persisted Jitsi appointment and printable demo receipt', flush=True)
+
+    mobile_context.close()
     browser.close()

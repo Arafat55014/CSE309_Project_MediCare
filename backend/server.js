@@ -1,16 +1,23 @@
-const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto'), os=require('node:os');
 const {loadProjectEnv}=require('./env');
 const {createStorage}=require('./storage');
 const {handleHealthTrackerApi}=require('./health-tracker-api');
+const QRCode=require('qrcode');
 loadProjectEnv();
 const root=path.resolve(__dirname,'../frontend'), file=path.resolve(process.env.DATA_FILE||path.join(__dirname,'data.json'));
 const storage=createStorage({env:process.env,localFile:file});
+const host=String(process.env.HOST||'0.0.0.0').trim();
+const demoPaymentEnabled=process.env.DEMO_PAYMENT_ENABLED!=='false';
+const configuredQrSessionDuration=process.env.NODE_ENV==='test'?Number(process.env.QR_SESSION_TTL_MS||300000):300000;
+if(!Number.isInteger(configuredQrSessionDuration)||configuredQrSessionDuration<1||configuredQrSessionDuration>300000)throw new Error('QR_SESSION_TTL_MS is only valid in tests and must be from 1 to 300000 milliseconds.');
+const qrSessionDurationMs=configuredQrSessionDuration;
 let doctors=[['DOC-001','Dr. Sarah Ahmed','Medicine','sarah'],['DOC-002','Dr. Rahman','Cardiology','rahman'],['DOC-003','Dr. Hasan','Pediatrics','hasan'],['DOC-004','Dr. Nusrat Khan','Medicine','nusrat']].map(([id,full_name,department_name,username])=>({id,full_name,department_name,username,specialty:department_name,qualification:'MBBS',experience_years:5,consultationFee:department_name==='Cardiology'?800:500}));
 function hash(p,s=crypto.randomBytes(16).toString('hex')){return s+':'+crypto.scryptSync(p,s,64).toString('hex')}
 function account(username,role,fullName,extra={}){return {username,role,fullName,id:crypto.randomUUID(),password:hash('Demo123!'),...extra}}
-const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],consultations:[],consultationEvents:[],consultationReminderPreferences:{},health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
+const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],consultations:[],consultationEvents:[],consultationReminderPreferences:{},paymentSessions:[],demoWallets:[],demoWalletTransactions:[],health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
 let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
 const demoPaymentChallenges=new Map();
+let qrPaymentQueue=Promise.resolve();
 const jitsiDomain=String(process.env.JITSI_DOMAIN||'meet.jit.si').trim().toLowerCase();
 if(!/^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(jitsiDomain)||jitsiDomain.includes('..'))throw new Error('JITSI_DOMAIN must be a hostname without a scheme or path.');
 const earlyJoinMinutes=Number(process.env.CONSULTATION_EARLY_JOIN_MINUTES||10);
@@ -21,10 +28,10 @@ function persist(){const snapshot=JSON.parse(JSON.stringify(db));const write=sav
 async function flushPersistence(){await saveQueue;if(saveFailure)throw saveFailure}
 const day=(n=0)=>new Date(Date.now()+6*3600000+n*86400000).toISOString().slice(0,10);
 const slots=['09:00','09:30','10:00','10:30','11:00','11:30','14:00','14:30','15:00','15:30','16:00'];
-function verifiedTelemedicinePayment(visit){return visit.consultationMode!=='telemedicine'||db.paymentIntents.some(intent=>intent.visitId===visit.uniqueId&&intent.status==='Paid'&&!!intent.transactionId&&intent.transactionId===visit.transactionId&&['demo','sandbox',undefined].includes(intent.mode)&&['demo-bkash','demo-nagad','bkash'].includes(intent.providerId));}
+function verifiedTelemedicinePayment(visit){return visit.consultationMode!=='telemedicine'||db.paymentIntents.some(intent=>intent.visitId===visit.uniqueId&&intent.status==='Paid'&&!!intent.transactionId&&intent.transactionId===visit.transactionId&&['demo','sandbox',undefined].includes(intent.mode)&&['demo-bkash','demo-nagad','bkash','demo-wallet'].includes(intent.providerId));}
 async function initializeDatabase(){
  db=await storage.load(initialDb);
- db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.consultations ||= [];db.consultationEvents ||= [];db.consultationReminderPreferences ||= {};db.sessions ||= {};db.wellness ||= {};db.symptoms ||= {};db.labs ||= {};db.wellnessReminders ||= {};
+ db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.paymentSessions ||= [];db.demoWallets ||= [];db.demoWalletTransactions ||= [];db.consultations ||= [];db.consultationEvents ||= [];db.consultationReminderPreferences ||= {};db.sessions ||= {};db.wellness ||= {};db.symptoms ||= {};db.labs ||= {};db.wellnessReminders ||= {};
  if(!db.demoSeedV3){const patient=db.users.find(u=>u.username==='patient');for(const d of doctors){for(const [i,name] of ['Demo Patient','Sample Patient A','Sample Patient B'].entries()){const id='DEMO-'+d.id+'-'+i;db.visits.push({uniqueId:id,name,patientAccount:i===0?'patient':'',doctorId:d.id,doctorName:d.full_name,department:d.department_name,date:day(i===2?0:1),startTime:slots[i],status:i===2?'Completed':i===0?'Confirmed':'Waiting',consultationMode:'telemedicine',room_code:'ROOM-'+id,complaints:'Fictional consultation example',paymentStatus:'Unpaid',...(i===2?{diagnosis:['Demo consultation completed'],prescriptionDate:day(),prescribedBy:d.full_name}: {})});}}if(patient)db.visits.push({uniqueId:'DEMO-RX',name:patient.fullName,patientAccount:'patient',doctorId:doctors[0].id,doctorName:doctors[0].full_name,date:day(-1),status:'Completed',prescribedBy:doctors[0].full_name,prescriptionDate:day(-1),diagnosis:['Fictional record'],prescribedMedicines:[{name:'Demo medicine (not a real medication)',dosage:'Example only'}]});db.demoSeedV3=true;}
  db.doctors ||= doctors;doctors=db.doctors;if(!db.users.some(x=>x.role==='admin'))db.users.push(account('admin','admin','Demo Administrator'));
  sessions=new Map(Object.entries(db.sessions));for(const [token,session] of sessions)if(!session||session.expires<=Date.now())sessions.delete(token);db.sessions=Object.fromEntries(sessions);
@@ -95,7 +102,7 @@ function consultationView(consultation,visit,now=Date.now()){
   specialty:doctor?.specialty||visit.department||'Consultation',doctorImage:'/images/doctor-placeholder.svg',
   scheduledAt:consultation.scheduledAt,scheduledEndAt:consultation.scheduledEndAt,
   durationMinutes:consultation.durationMinutes,status:consultation.status,
-  appointmentStatus:visit.status,paymentStatus:visit.paymentMode==='Demo'?'Demo Paid':visit.paymentMode==='bKash Sandbox'?'Sandbox Paid':visit.paymentStatus,
+  appointmentStatus:visit.status,  paymentStatus:visit.paymentMode==='Demo'?'Demo Paid':visit.paymentMode==='Demo Wallet'?'Demo Wallet Paid':visit.paymentMode==='bKash Sandbox'?'Sandbox Paid':visit.paymentStatus,
   fee:Number(visit.amount||0),doctorJoinedAt:consultation.doctorJoinedAt||null,
   patientJoinedAt:consultation.patientJoinedAt||null,startedAt:consultation.startedAt||null,
   endedAt:consultation.endedAt||null,joinAvailableAt:new Date(joinWindowAt).toISOString(),
@@ -189,12 +196,395 @@ const {matchesBkashPayment,isVerifiedBkashPayment}=require('./payment-verificati
 const bkash=createBkashAdapter();
 const attempts=new Map();
 async function body(req){let s='';for await(const c of req){s+=c;if(s.length>1e6)fail(413,'Request too large')}try{const x=s?JSON.parse(s):{};if(!x||typeof x!=='object')fail(400,'JSON object or array required');return x}catch{fail(400,'Invalid JSON')}}
+function serializedQrOperation(work){
+ if(storage.mode!=='local')return work();
+ const operation=qrPaymentQueue.then(work);
+ qrPaymentQueue=operation.then(()=>undefined,()=>undefined);
+ return operation;
+}
+function privateLanHost(hostname){
+ const normalized=hostname.toLowerCase().replace(/^\[|\]$/g,'');
+ if(normalized.endsWith('.local'))return true;
+ const octets=normalized.split('.').map(Number);
+ if(octets.length!==4||octets.some(value=>!Number.isInteger(value)||value<0||value>255))return false;
+ return octets[0]===10||(octets[0]===172&&octets[1]>=16&&octets[1]<=31)||(octets[0]===192&&octets[1]===168);
+}
+function detectLanIPv4(){
+ const ignored=/(bridge|docker|vmnet|virtualbox|vbox|utun|tun|tap|tailscale|wireguard|^wg|virbr|podman|awdl|llw)/i;
+ const candidates=Object.entries(os.networkInterfaces()).flatMap(([name,addresses])=>
+  ignored.test(name)?[]:(addresses||[])
+   .filter(address=>address.family==='IPv4'&&!address.internal&&privateLanHost(address.address))
+   .map(address=>({name,address:address.address}))
+ );
+ const priority=name=>/^(wlan|wifi|wi-fi|wlp|wl)/i.test(name)?0:/^en0$/i.test(name)?1:/^(en|eth)/i.test(name)?2:3;
+ candidates.sort((a,b)=>priority(a.name)-priority(b.name));
+ return candidates[0]?.address||'';
+}
+function qrBaseUrl(){
+ if(!demoPaymentEnabled)fail(503,'Medicare academic QR payments are disabled');
+ const configured=String(process.env.APP_BASE_URL||'').trim();
+ let parsed;
+ if(configured){
+  try{parsed=new URL(configured)}catch{fail(500,'APP_BASE_URL must be a valid absolute URL');}
+ }else{
+  const address=detectLanIPv4();
+  if(address)parsed=new URL(`http://${address}:${Number(process.env.PORT||8000)}`);
+  else if(process.env.NODE_ENV==='test')parsed=new URL(`http://127.0.0.1:${Number(process.env.PORT||8000)}`);
+  else fail(503,'Set APP_BASE_URL to the HTTPS deployment URL or a reachable trusted LAN address; no private LAN address was detected.');
+ }
+ if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password||parsed.search||parsed.hash)fail(500,'APP_BASE_URL must be a plain HTTPS or trusted-LAN HTTP URL without credentials, query, or fragment.');
+ const loopback=['localhost','127.0.0.1','[::1]'].includes(parsed.hostname.toLowerCase());
+ if(loopback&&process.env.NODE_ENV!=='test'){
+  const address=detectLanIPv4();
+  if(address)parsed=new URL(`http://${address}:${parsed.port||Number(process.env.PORT||8000)}`);
+  else if(process.env.NODE_ENV!=='test')fail(503,'APP_BASE_URL points to this device only. Set it to the device LAN IP or configure a reachable trusted LAN address.');
+ }
+ if(parsed.protocol==='http:'&&process.env.NODE_ENV!=='test'&&!privateLanHost(parsed.hostname))fail(503,'Use HTTPS for deployed QR payments, or HTTP only with a private LAN IP or .local hostname.');
+ return parsed.toString().replace(/\/+$/,'');
+}
+function newQrToken(){return crypto.randomBytes(32).toString('base64url');}
+function qrTokenHash(token){return crypto.createHash('sha256').update(token).digest('hex');}
+function sameQrToken(token,hash){
+ if(typeof token!=='string'||token.length<40||token.length>64||!/^[A-Za-z0-9_-]+$/.test(token)||typeof hash!=='string')return false;
+ const actual=Buffer.from(qrTokenHash(token),'hex'),expected=Buffer.from(hash,'hex');
+ return actual.length===expected.length&&crypto.timingSafeEqual(actual,expected);
+}
+function qrWalletForUser(userId){return db.demoWallets.find(wallet=>wallet.userId===userId);}
+async function reloadQrDatabase(){
+ if(storage.mode!=='supabase')return;
+ const fresh=await storage.load(initialDb);
+ if(!fresh)fail(500,'Supabase returned no Medicare state after the payment transaction.');
+ db=fresh;
+ db.paymentSessions||=[];db.demoWallets||=[];db.demoWalletTransactions||=[];
+ db.consultations||=[];db.consultationEvents||=[];db.consultationReminderPreferences||={};
+ sessions=new Map(Object.entries(db.sessions||{}));
+ doctors=db.doctors||doctors;
+}
+async function ensureQrWallet(user){
+ if(storage.mode==='supabase'){
+  await storage.rpc('ensure_demo_wallet',{p_wallet_id:`wallet:${user.id}`,p_user_id:user.id});
+  await reloadQrDatabase();
+  const wallet=qrWalletForUser(user.id);
+  if(!wallet)fail(500,'Supabase did not return the Medicare demo wallet after initialization.');
+  return wallet;
+ }
+ let wallet=qrWalletForUser(user.id);
+ if(!wallet){
+  const now=new Date().toISOString();
+  wallet={id:`wallet:${user.id}`,userId:user.id,virtualBalance:5000,currency:'BDT',createdAt:now,updatedAt:now};
+  db.demoWallets.push(wallet);
+  await persist();
+ }
+ return wallet;
+}
+function makeQrPaymentPageUrl(token){return `${qrBaseUrl()}/telemedicine/demo-pay.html?token=${encodeURIComponent(token)}`;}
+function qrAppointmentDetails(session){
+ const visit=db.visits.find(item=>item.uniqueId===session.appointmentId);
+ const doctor=doctors.find(item=>item.id===visit?.doctorId);
+ return {visit,doctor};
+}
+async function expireQrPayment(session){
+ if(session.status!=='Pending'||session.expiresAt>Date.now())return session;
+ if(storage.mode==='supabase'){
+  await storage.rpc('expire_demo_qr_payment',{p_session_id:session.id,p_patient_id:session.patientId});
+  await reloadQrDatabase();
+  return db.paymentSessions.find(item=>item.id===session.id)||session;
+ }
+ session.status='Expired';session.updatedAt=new Date().toISOString();
+ const intent=db.paymentIntents.find(item=>item.id===session.paymentIntentId);
+ if(intent)intent.status='Expired';
+ const {visit}=qrAppointmentDetails(session);
+ if(visit)visit.paymentStatus='Expired';
+ await persist();
+ return session;
+}
+async function ensureQrConsultation(session){
+ const {visit}=qrAppointmentDetails(session);
+ if(!visit||session.status!=='Completed')return null;
+ const existing=db.consultations.find(item=>item.appointmentId===visit.uniqueId);
+ if(existing)return existing;
+ if(storage.mode==='supabase'){
+  const roomId=`Medicare-Consultation-${crypto.randomUUID()}`;
+  const result=await storage.rpc('ensure_qr_demo_consultation',{
+   p_appointment_id:visit.uniqueId,
+   p_consultation_id:crypto.randomUUID(),
+   p_room_id:roomId,
+   p_meeting_url:`https://${jitsiDomain}/${roomId}`
+  });
+  if(result?.status==='not_ready')return null;
+  await reloadQrDatabase();
+  return db.consultations.find(item=>item.appointmentId===visit.uniqueId)||null;
+ }
+ return ensureConsultationForVisit(visit);
+}
+function qrSessionView(session){
+ const {visit,doctor}=qrAppointmentDetails(session);
+ const consultation=db.consultations.find(item=>item.appointmentId===session.appointmentId);
+ return {
+  id:session.id,status:session.status,paymentReference:session.paymentReference,
+  amount:Number(session.amount),currency:'BDT',expiresAt:new Date(session.expiresAt).toISOString(),
+  doctorName:doctor?.full_name||visit?.doctorName||'Medicare doctor',
+  appointmentDate:visit?.date||'',startTime:visit?.startTime||'',
+  transactionId:session.transactionId||null,
+  consultationId:consultation?.id||null,consultationReady:Boolean(consultation)
+ };
+}
+function qrReceipt(session,user){
+ const {visit,doctor}=qrAppointmentDetails(session);
+ if(!visit||session.status!=='Completed'||!session.transactionId)fail(409,'Receipt is available only after Medicare confirms the demo wallet payment.');
+ return {
+  merchant:'Medicare',paymentReference:session.paymentReference,
+  transactionId:session.transactionId,patientName:user.fullName,
+  doctorName:doctor?.full_name||visit.doctorName,
+  amount:Number(session.amount),currency:'BDT',appointmentDate:visit.date,startTime:visit.startTime,
+  paidAt:session.completedAt||visit.paidAt,status:'Payment Successful',
+  paymentMethod:'Medicare QR Demo Wallet',
+  note:'Academic simulation only. No real money was transferred.'
+ };
+}
+async function createQrSession(body,user){
+ return serializedQrOperation(async()=>{
+  qrBaseUrl();
+  const doctor=doctors.find(item=>item.id===body.doctorId);
+  const isPresentation=body.presentationDemo===true;
+  if(isPresentation&&(!presentationDemoAllowed(user)||!doctor||!presentationDemoUsers.has(String(doctor.username||'').toLowerCase())))fail(403,'Choose an authorized fictional presentation patient and doctor.');
+  if(!doctor||db.availability[doctor.id]==='Unavailable')fail(409,'Choose an available doctor and future appointment slot.');
+  const amount=Number(doctor.consultationFee);
+  if(!Number.isFinite(amount)||amount<=0)fail(409,'The consultation fee is not configured.');
+  const now=Date.now(),expiresAt=now+qrSessionDurationMs;
+  if(isPresentation){
+   const startsAt=appointmentInstant(body.date,body.startTime);
+   const candidate={id:'presentation-candidate',doctorId:doctor.id,date:body.date,startTime:body.startTime,status:'Pending',expiresAt,durationMinutes:30};
+   if(startsAt===null||startsAt<=now||!presentationSlotAvailable(candidate))fail(409,'The short-notice presentation slot is no longer available.');
+  }else if(!validSlot(body.date,body.startTime,doctor.id))fail(409,'Choose an available doctor and future appointment slot.');
+  const sessionId=crypto.randomUUID(),appointmentId=crypto.randomUUID(),paymentIntentId=crypto.randomUUID();
+  const paymentReference=`MEDQR-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+  const token=newQrToken(),tokenHash=qrTokenHash(token),paymentURL=makeQrPaymentPageUrl(token);
+  const qrDataUrl=await QRCode.toDataURL(paymentURL,{errorCorrectionLevel:'M',margin:4,width:400});
+  if(storage.mode==='supabase'){
+   const result=await storage.rpc('create_demo_qr_payment',{
+    p_appointment_id:appointmentId,p_payment_intent_id:paymentIntentId,p_session_id:sessionId,
+    p_patient_id:user.id,p_doctor_id:doctor.id,p_appointment_date:body.date,p_start_time:body.startTime,
+    p_expires_at:new Date(expiresAt).toISOString(),p_token_hash:tokenHash,p_payment_reference:paymentReference
+   });
+   if(result?.status!=='created'){
+    const messages={invalid_patient:'Patient account is unavailable.',doctor_unavailable:'This doctor is not accepting appointments.',invalid_fee:'The consultation fee is not configured.',invalid_session:'Could not create a valid payment session.'};
+    fail(result?.status==='doctor_unavailable'?409:result?.status==='invalid_fee'?409:400,messages[result?.status]||'Unable to create the demo payment session.');
+   }
+   await reloadQrDatabase();
+  }else{
+   const current=Date.now(),expiry=current+qrSessionDurationMs;
+   const visit={uniqueId:appointmentId,name:user.fullName,patientAccount:user.username,doctorId:doctor.id,doctorName:doctor.full_name,department:doctor.specialty,date:body.date,startTime:body.startTime,status:'Waiting',consultationMode:'telemedicine',complaints:null,amount,paymentStatus:'Pending',paymentMode:'Demo Wallet',paymentMethod:'Medicare QR Demo Wallet',createdAt:new Date(current).toISOString()};
+   const intent={id:paymentIntentId,patientId:user.id,doctorId:doctor.id,visitId:appointmentId,date:body.date,startTime:body.startTime,method:'Demo bKash',providerId:'demo-wallet',mode:'demo',amount,status:'Pending',presentationDemo:isPresentation,createdAt:new Date(current).toISOString(),expiresAt:expiry};
+   const session={id:sessionId,appointmentId,patientId:user.id,paymentIntentId,amount,tokenHash,paymentReference,status:'Pending',expiresAt:expiry,createdAt:new Date(current).toISOString(),updatedAt:new Date(current).toISOString()};
+   db.visits.push(visit);db.paymentIntents.push(intent);db.paymentSessions.push(session);
+   await ensureQrWallet(user);
+   await persist();
+  }
+  const session=db.paymentSessions.find(item=>item.id===sessionId);
+  if(!session)fail(500,'The payment session was created but could not be reloaded.');
+  return {...qrSessionView(session),appointmentId,qrDataUrl,paymentURL};
+ });
+}
+async function regenerateQrSession(session,user){
+ return serializedQrOperation(async()=>{
+  if(!session||session.patientId!==user.id)fail(404,'Payment session not found.');
+  if(session.status==='Pending'&&session.expiresAt<=Date.now())session=await expireQrPayment(session);
+  if(!['Expired','Failed'].includes(session.status))fail(409,'Only an expired or failed payment session can be regenerated.');
+  const {visit,doctor}=qrAppointmentDetails(session);
+  if(!visit||visit.status!=='Waiting'||visit.paymentMode!=='Demo Wallet')fail(409,'This appointment can no longer be paid.');
+  if(!doctor||db.availability[doctor.id]==='Unavailable')fail(409,'The assigned doctor is not accepting appointments.');
+  const token=newQrToken(),tokenHash=qrTokenHash(token),newSessionId=crypto.randomUUID(),paymentIntentId=crypto.randomUUID();
+  const paymentReference=`MEDQR-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
+  const expiresAt=Date.now()+qrSessionDurationMs,paymentURL=makeQrPaymentPageUrl(token);
+  const qrDataUrl=await QRCode.toDataURL(paymentURL,{errorCorrectionLevel:'M',margin:4,width:400});
+  if(storage.mode==='supabase'){
+   const result=await storage.rpc('regenerate_demo_qr_payment',{
+    p_old_session_id:session.id,p_patient_id:user.id,p_payment_intent_id:paymentIntentId,
+    p_session_id:newSessionId,p_token_hash:tokenHash,p_payment_reference:paymentReference,
+    p_expires_at:new Date(expiresAt).toISOString()
+   });
+   if(result?.status!=='created')fail(result?.status==='doctor_unavailable'?409:409,'The payment session cannot be regenerated for this appointment.');
+   await reloadQrDatabase();
+  }else{
+   const intent={id:paymentIntentId,patientId:user.id,doctorId:doctor.id,visitId:visit.uniqueId,date:visit.date,startTime:visit.startTime,method:'Demo bKash',providerId:'demo-wallet',mode:'demo',amount:Number(visit.amount),status:'Pending',createdAt:new Date().toISOString(),expiresAt};
+   const next={id:newSessionId,appointmentId:visit.uniqueId,patientId:user.id,paymentIntentId,amount:Number(visit.amount),tokenHash,paymentReference,status:'Pending',expiresAt,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+   visit.paymentStatus='Pending';db.paymentIntents.push(intent);db.paymentSessions.push(next);await persist();
+  }
+  const next=db.paymentSessions.find(item=>item.id===newSessionId);
+  if(!next)fail(500,'The regenerated payment session could not be reloaded.');
+  return {...qrSessionView(next),appointmentId:next.appointmentId,qrDataUrl,paymentURL};
+ });
+}
+async function confirmQrPayment(session,user,token){
+ return serializedQrOperation(async()=>{
+  if(!session||session.patientId!==user.id||!sameQrToken(token,session.tokenHash))fail(404,'Payment authorization is invalid or has expired.');
+  if(session.status==='Completed'){
+   let consultationReady=Boolean(db.consultations.find(item=>item.appointmentId===session.appointmentId));
+   if(!consultationReady){
+    try{consultationReady=Boolean(await ensureQrConsultation(session));}
+    catch(error){console.error('Retryable QR consultation-room creation failure:',error.message);}
+   }
+   const wallet=await ensureQrWallet(user);
+   return {status:'Completed',transactionId:session.transactionId,balance:Number(wallet.virtualBalance),consultationReady};
+  }
+  if(session.status==='Pending'&&session.expiresAt<=Date.now())session=await expireQrPayment(session);
+  if(session.status!=='Pending')fail(409,`This payment session is ${session.status.toLowerCase()}.`);
+  const {visit}=qrAppointmentDetails(session),intent=db.paymentIntents.find(item=>item.id===session.paymentIntentId);
+  const wallet=qrWalletForUser(user.id);
+  if(!visit||!intent||!wallet||visit.patientAccount!==user.username||visit.status!=='Waiting'||visit.consultationMode!=='telemedicine'||visit.paymentMode!=='Demo Wallet'||Number(visit.amount)!==Number(session.amount)||Number(intent.amount)!==Number(session.amount)||intent.providerId!=='demo-wallet'||intent.status!=='Pending')fail(409,'Payment details changed; this session cannot be completed.');
+  const transactionId=`MEDQR-TXN-${crypto.randomUUID().replace(/-/g,'').slice(0,20).toUpperCase()}`;
+  const failureReference=`MEDQR-FAIL-${crypto.randomUUID().replace(/-/g,'').slice(0,20).toUpperCase()}`;
+  if(storage.mode==='supabase'){
+   const result=await storage.rpc('complete_demo_qr_payment',{
+    p_session_id:session.id,p_token_hash:session.tokenHash,p_patient_id:user.id,
+    p_transaction_id:transactionId,p_failure_reference:failureReference
+   });
+   await reloadQrDatabase();
+   if(result?.status==='insufficient_balance')fail(402,'Insufficient Medicare demo-wallet credits. No money was deducted.');
+   if(result?.status==='Expired')fail(409,'The payment session expired. Regenerate a QR code to try again.');
+   if(result?.status==='forbidden'||result?.status==='not_found')fail(404,'Payment authorization is invalid.');
+   if(result?.status!=='Completed')fail(409,'Payment could not be completed: '+String(result?.status||'unknown status'));
+   session=db.paymentSessions.find(item=>item.id===session.id)||session;
+  }else{
+   const before=Number(wallet.virtualBalance);
+   if(before<Number(session.amount)){
+    session.status='Failed';session.updatedAt=new Date().toISOString();intent.status='Failed';intent.failureReason='Insufficient demo wallet balance';visit.paymentStatus='Failed';
+    db.demoWalletTransactions.push({id:failureReference,walletId:wallet.id,paymentSessionId:session.id,appointmentId:visit.uniqueId,transactionReference:failureReference,type:'payment',amount:Number(session.amount),balanceBefore:before,balanceAfter:before,status:'Failed',createdAt:new Date().toISOString()});
+    await persist();fail(402,'Insufficient Medicare demo-wallet credits. No money was deducted.');
+   }
+   wallet.virtualBalance=before-Number(session.amount);wallet.updatedAt=new Date().toISOString();
+   db.demoWalletTransactions.push({id:transactionId,walletId:wallet.id,paymentSessionId:session.id,appointmentId:visit.uniqueId,transactionReference:transactionId,type:'payment',amount:Number(session.amount),balanceBefore:before,balanceAfter:wallet.virtualBalance,status:'Completed',createdAt:new Date().toISOString()});
+   session.status='Completed';session.transactionId=transactionId;session.completedAt=new Date().toISOString();session.updatedAt=session.completedAt;
+   intent.status='Paid';intent.transactionId=transactionId;intent.paidAt=session.completedAt;intent.visitId=visit.uniqueId;
+   visit.status='Confirmed';visit.paymentStatus='Paid';visit.paymentMode='Demo Wallet';visit.paymentMethod='Medicare QR Demo Wallet';visit.transactionId=transactionId;visit.paidAt=session.completedAt;
+   try{ensureConsultationForVisit(visit);}catch(error){console.error('Retryable QR consultation-room creation failure:',error.message);}
+   await persist();
+  }
+  let consultationReady=Boolean(db.consultations.find(item=>item.appointmentId===session.appointmentId));
+  if(!consultationReady){
+   try{consultationReady=Boolean(await ensureQrConsultation(session));}
+   catch(error){console.error('Retryable QR consultation-room creation failure:',error.message);}
+  }
+  const updatedWallet=qrWalletForUser(user.id);
+  return {status:'Completed',transactionId:session.transactionId,balance:Number(updatedWallet?.virtualBalance),consultationReady};
+ });
+}
+async function cancelQrPayment(session,user){
+ if(!session||session.patientId!==user.id)fail(404,'Payment session not found.');
+ if(storage.mode==='supabase'){
+  const result=await storage.rpc('cancel_demo_qr_payment',{p_session_id:session.id,p_patient_id:user.id});
+  await reloadQrDatabase();
+  if(result?.status==='forbidden'||result?.status==='not_found')fail(404,'Payment session not found.');
+  return {status:result?.status||'unknown'};
+ }
+ return serializedQrOperation(async()=>{
+  if(session.status!=='Pending')return {status:session.status};
+  session.status='Cancelled';session.updatedAt=new Date().toISOString();
+  const intent=db.paymentIntents.find(item=>item.id===session.paymentIntentId);
+  const {visit}=qrAppointmentDetails(session);
+  if(intent)intent.status='Cancelled';
+  if(visit&&visit.status==='Waiting'){visit.status='Cancelled';visit.paymentStatus='Cancelled';}
+  await persist();
+  return {status:session.status};
+ });
+}
+async function resetQrWallet(userId,balance,admin){
+ if(!Number.isFinite(balance)||balance<0||balance>1000000)fail(400,'Enter a demo wallet balance from BDT 0 to BDT 1,000,000.');
+ const patient=db.users.find(item=>item.id===userId&&item.role==='patient');
+ if(!patient)fail(404,'Patient demo account not found.');
+ if(storage.mode==='supabase'){
+  const result=await storage.rpc('reset_demo_wallet',{
+   p_wallet_id:`wallet:${patient.id}`,p_user_id:patient.id,p_new_balance:balance,
+   p_transaction_reference:`MEDQR-RESET-${crypto.randomUUID().replace(/-/g,'').slice(0,20).toUpperCase()}`
+  });
+  if(!result||result.status)fail(400,'Unable to reset the demo wallet.');
+  await reloadQrDatabase();
+  return {ok:true,balance:Number(qrWalletForUser(patient.id)?.virtualBalance)};
+ }
+ return serializedQrOperation(async()=>{
+  const wallet=await ensureQrWallet(patient),before=Number(wallet.virtualBalance),now=new Date().toISOString();
+  wallet.virtualBalance=balance;wallet.updatedAt=now;
+  const reference=`MEDQR-RESET-${crypto.randomUUID().replace(/-/g,'').slice(0,20).toUpperCase()}`;
+  db.demoWalletTransactions.push({id:reference,walletId:wallet.id,paymentSessionId:null,appointmentId:null,transactionReference:reference,type:'admin_reset',amount:Math.abs(balance-before),balanceBefore:before,balanceAfter:balance,status:'Completed',createdAt:now});
+  await persist();
+  return {ok:true,balance:Number(wallet.virtualBalance),adminId:admin.id};
+ });
+}
 function validSlot(date,time,doctorId,ignore,ignorePayment){return validDate(date)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time||'')&&Date.parse(date+'T'+time+':00+06:00')>Date.now()&&(db.schedules[doctorId]?.[date]||slots).includes(time)&&db.availability[doctorId]!=='Unavailable'&&!db.visits.some(v=>v.uniqueId!==ignore&&v.doctorId===doctorId&&v.date===date&&v.startTime===time&&v.status!=='Cancelled')&&!db.paymentIntents.some(intent=>intent.id!==ignorePayment&&intent.status==='Pending'&&intent.expiresAt>Date.now()&&intent.doctorId===doctorId&&intent.date===date&&intent.startTime===time)}
 async function api(req,url){const p=url.pathname.slice(4), m=req.method,b=['POST','PUT','PATCH'].includes(m)?await body(req):{};if(p==='/bkash/callback'&&m==='GET')return handleBkashCallback(url);
 if(p==='/auth/login'&&m==='POST'){const ident=String(b.identifier||b.username||'').toLowerCase();const key=req.socket.remoteAddress+'|'+ident;const a=attempts.get(key);if(a&&a.until>Date.now()&&a.count>=10)fail(429,'Too many attempts; try later');const u=db.users.find(x=>[x.username,x.email,x.phone].includes(ident)&&(!b.role||x.role===b.role));if(!u||!passwordMatches(b.password,u.password,hash)){attempts.set(key,{count:a&&a.until>Date.now()?a.count+1:1,until:Date.now()+60000});fail(401,'Invalid login')}attempts.delete(key);return login(u)}
 if(p==='/auth/signup'&&m==='POST'){if(typeof b.fullName!=='string'||!b.fullName.trim()||typeof b.email!=='string'||!/^\S+@\S+\.\S+$/.test(b.email)||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Name, email and password (8 characters) required');const email=String(b.email).toLowerCase();if(db.users.some(u=>u.email===email||u.username===email||(phoneKey(b.phone)&&phoneKey(u.phone)===phoneKey(b.phone))))fail(409,'Account exists');const u=account(email,'patient',String(b.fullName),{...profileFields(b,'patient'),email,phone:phoneKey(b.phone),mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)});db.users.push(u);persist();return login(u)}
 const token=(req.headers.authorization||'').replace(/^Bearer /,'');const session=sessions.get(token),u=session&&session.expires>Date.now()&&db.users.find(x=>x.id===session.id);if(!u)fail(401,'Please sign in');
 const healthTrackerResponse=handleHealthTrackerApi({path:p,method:m,body:b,url,user:u,state:db,fail,persist,enrich});if(healthTrackerResponse!==undefined)return healthTrackerResponse;
+
+if(p==='/qr-payments'&&u.role==='patient'){
+ if(m==='POST')return createQrSession(b,u);
+ if(m==='GET')return db.paymentSessions.filter(item=>item.patientId===u.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).map(item=>qrSessionView(item));
+}
+if(p==='/qr-payments/presentation'&&m==='POST'&&u.role==='patient'){
+ if(!presentationDemoAllowed(u))fail(403,'Presentation appointments are disabled for this patient account.');
+ const doctor=doctors.find(item=>item.id===b.doctorId);
+ if(!doctor||!presentationDemoUsers.has(String(doctor.username||'').toLowerCase()))fail(403,'Choose an authorized presentation doctor.');
+ const startsAt=Math.ceil((Date.now()+3*60000)/60000)*60000,{date,time:startTime}=dhakaDateAndTime(startsAt);
+ return createQrSession({doctorId:doctor.id,date,startTime,presentationDemo:true},u);
+}
+if(p==='/demo-wallet'&&u.role==='patient'&&m==='GET'){
+ const wallet=await ensureQrWallet(u);
+ return {balance:Number(wallet.virtualBalance),currency:'BDT',academicDemo:true,redeemable:false};
+}
+if(p==='/demo-wallet/transactions'&&u.role==='patient'&&m==='GET'){
+ const wallet=await ensureQrWallet(u);
+ return db.demoWalletTransactions.filter(item=>item.walletId===wallet.id).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).slice(0,100).map(item=>({
+  reference:item.transactionReference,type:item.type,amount:Number(item.amount),
+  balanceBefore:Number(item.balanceBefore),balanceAfter:Number(item.balanceAfter),
+  status:item.status,createdAt:item.createdAt
+ }));
+}
+if(p==='/admin/demo-wallets/reset'&&m==='POST'){
+ if(u.role!=='admin')fail(403,'Administrator access required.');
+ return resetQrWallet(String(b.userId||''),Number(b.balance),u);
+}
+if(p==='/demo-pay/preview'&&m==='GET'){
+ if(u.role!=='patient')fail(403,'Sign in with the patient demo account to authorize this payment.');
+ if(!demoPaymentEnabled)fail(503,'Medicare academic QR payments are disabled.');
+ const qrToken=url.searchParams.get('token')||'';
+ const sessionRow=db.paymentSessions.find(item=>sameQrToken(qrToken,item.tokenHash)&&item.patientId===u.id);
+ if(!sessionRow)fail(404,'Payment authorization is invalid or belongs to another patient.');
+ const current=await expireQrPayment(sessionRow);
+ const wallet=await ensureQrWallet(u);
+ return {
+  sessionId:current.id,merchant:'Medicare Demo Wallet',
+  paymentReference:current.paymentReference,amount:Number(current.amount),currency:'BDT',
+  balance:Number(wallet.virtualBalance),balanceAfter:Math.max(0,Number(wallet.virtualBalance)-Number(current.amount)),
+  status:current.status,expiresAt:new Date(current.expiresAt).toISOString(),
+  canPay:current.status==='Pending'&&current.expiresAt>Date.now()&&Number(wallet.virtualBalance)>=Number(current.amount),
+  academicDemo:true,redeemable:false
+ };
+}
+if(p==='/demo-pay/confirm'&&m==='POST'){
+ if(u.role!=='patient')fail(403,'Only the authorized patient may confirm this demo payment.');
+ const sessionRow=db.paymentSessions.find(item=>item.id===String(b.sessionId||''));
+ if(!sessionRow)fail(404,'Payment session not found.');
+ return confirmQrPayment(sessionRow,u,b.token);
+}
+const qrPaymentRoute=p.match(/^\/qr-payments\/([^/]+)(?:\/(status|cancel|regenerate|receipt))?$/);
+if(qrPaymentRoute&&u.role==='patient'){
+ const id=decodeURIComponent(qrPaymentRoute[1]),action=qrPaymentRoute[2]||'status';
+ let sessionRow=db.paymentSessions.find(item=>item.id===id&&item.patientId===u.id);
+ if(!sessionRow)fail(404,'Payment session not found.');
+ if(action==='regenerate'&&m==='POST')return regenerateQrSession(sessionRow,u);
+ if(action==='cancel'&&m==='POST')return cancelQrPayment(sessionRow,u);
+ if(action==='receipt'&&m==='GET')return qrReceipt(sessionRow,u);
+ if(action==='status'&&m==='GET'){
+  sessionRow=await expireQrPayment(sessionRow);
+  if(sessionRow.status==='Completed'&&!db.consultations.some(item=>item.appointmentId===sessionRow.appointmentId)){
+   try{await ensureQrConsultation(sessionRow);}
+   catch(error){console.error('Retryable QR consultation-room creation failure:',error.message);}
+  }
+  return qrSessionView(sessionRow);
+ }
+}
 
 if(p==='/v4/schedule'&&u.role==='doctor'){
  const date=m==='GET'?url.searchParams.get('date'):b.date;
@@ -230,7 +620,7 @@ if(p==='/v4/import'&&u.role==='patient'&&m==='POST'){
 }
 
 if(p==='/auth/logout'){sessions.delete(token);db.sessions=Object.fromEntries(sessions);persist();return {ok:true}}
-if(p==='/v8/admin'&&u.role!=='admin')fail(403,'Administrator access required');if(p==='/v8/admin'&&u.role==='admin'){if(m==='GET')return {doctors,patients:db.users.filter(x=>x.role==='patient').length,visits:db.visits.length,collection:db.visits.filter(x=>x.paymentStatus==='Paid').reduce((a,x)=>a+Number(x.amount||0),0)};if(m==='POST'){const name=String(b.name||'').trim(),specialty=String(b.specialty||'').trim(),username=String(b.username||'').trim().toLowerCase(),fee=Number(b.fee);if(!name||!specialty||!username||!Number.isFinite(fee)||fee<0||db.users.some(x=>x.username===username))fail(400,'Invalid doctor');const d={id:crypto.randomUUID(),full_name:name,department_name:specialty,specialty,username,consultationFee:fee};doctors.push(d);db.users.push(account(username,'doctor',name,{doctorId:d.id}));persist();return d;}if(m==='PATCH'){const d=doctors.find(x=>x.id===b.id),fee=Number(b.fee);if(!d||!Number.isFinite(fee)||fee<0)fail(400,'Invalid fee');d.consultationFee=fee;persist();return d;}}
+if(p==='/v8/admin'&&u.role!=='admin')fail(403,'Administrator access required');if(p==='/v8/admin'&&u.role==='admin'){if(m==='GET')return {doctors,patients:db.users.filter(x=>x.role==='patient').length,patientAccounts:db.users.filter(x=>x.role==='patient').map(patient=>({id:patient.id,fullName:patient.fullName,username:patient.username,walletBalance:Number(qrWalletForUser(patient.id)?.virtualBalance??5000)})),visits:db.visits.length,collection:db.visits.filter(x=>x.paymentStatus==='Paid').reduce((a,x)=>a+Number(x.amount||0),0)};if(m==='POST'){const name=String(b.name||'').trim(),specialty=String(b.specialty||'').trim(),username=String(b.username||'').trim().toLowerCase(),fee=Number(b.fee);if(!name||!specialty||!username||!Number.isFinite(fee)||fee<0||db.users.some(x=>x.username===username))fail(400,'Invalid doctor');const d={id:crypto.randomUUID(),full_name:name,department_name:specialty,specialty,username,consultationFee:fee};doctors.push(d);db.users.push(account(username,'doctor',name,{doctorId:d.id}));persist();return d;}if(m==='PATCH'){const d=doctors.find(x=>x.id===b.id),fee=Number(b.fee);if(!d||!Number.isFinite(fee)||fee<0)fail(400,'Invalid fee');d.consultationFee=fee;persist();return d;}}
 if(p==='/doctors'&&m==='GET')return {doctors:doctors.map(d=>({...d,availability:db.availability[d.id]||'Available'}))};
 if(p==='/slots'&&m==='GET'){const id=url.searchParams.get('doctorId'),date=url.searchParams.get('date');if(!doctors.some(d=>d.id===id))fail(400,'Unknown doctor');return {slots:slots.map(time=>({time,available:validSlot(date,time,id)}))};}
 if(p==='/profile'&&m==='GET')return publicUser(u);
@@ -560,4 +950,11 @@ consultationScheduler.unref();
 const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',`frame-src 'self' https://${jitsiDomain};`);res.setHeader('Permissions-Policy',`camera=(self "https://${jitsiDomain}"), microphone=(self "https://${jitsiDomain}"), display-capture=(self "https://${jitsiDomain}")`);try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/api/bkash/callback'){if(req.method!=='GET')fail(405,'Method not allowed');const result=await apiWithPersistence(req,url),target='/telemedicine/patient.html?paymentStatus='+encodeURIComponent(result.status)+'&paymentId='+encodeURIComponent(result.paymentId||'');res.writeHead(303,{'Location':target,'Cache-Control':'no-store'});return res.end()}if(url.pathname.startsWith('/api/')){const out=await apiWithPersistence(req,url);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(out))}const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile())fail(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});fs.createReadStream(target).pipe(res)}catch(e){res.writeHead(e.status||500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.status?e.message:'Server error',message:e.status?e.message:'Server error'}))}});
 const port=Number(process.env.PORT||8000);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer between 1 and 65535.');
-initializeDatabase().then(()=>server.listen(port,'127.0.0.1',()=>console.log('Medicare: http://localhost:'+port))).catch(error=>{console.error('Database startup failed:',error.message);process.exitCode=1;});
+if(!host||host.includes('/')||host.includes(' '))throw new Error('HOST must be a hostname or bind address.');
+initializeDatabase().then(()=>server.listen(port,host,()=>{
+ console.log(`Medicare listening on http://${host}:${port}`);
+ if(demoPaymentEnabled){
+  try{console.log(`QR payment URL base: ${qrBaseUrl()}`);}
+  catch(error){console.warn(`QR payment URL unavailable: ${error.message}`);}
+ }
+})).catch(error=>{console.error('Database startup failed:',error.message);process.exitCode=1;});

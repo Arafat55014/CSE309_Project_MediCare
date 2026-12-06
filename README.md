@@ -19,7 +19,7 @@ The Git repository root is the project root. Keep `.git/` at this level; do not 
 
 ## Run
 
-Node.js 18+ is required. Copy `.env.example` to `.env`, configure the Supabase project URL and server-only service-role key, then execute [`supabase/setup.sql`](supabase/setup.sql) in the Supabase SQL Editor. This is the complete, dependency-ordered schema; it also enables RLS, grants the backend service role, and requests a PostgREST schema-cache reload. Start from the repository root:
+Node.js 18+ is required. Copy `.env.example` to `.env`, configure the Supabase project URL and server-only service-role key, then execute [`supabase/setup.sql`](supabase/setup.sql) in the Supabase SQL Editor. This is the complete, dependency-ordered schema, including the QR wallet tables and atomic payment RPCs; it enables RLS, grants only the backend service role, and requests a PostgREST schema-cache reload. Start from the repository root:
 
 ```sh
 npm start
@@ -27,18 +27,18 @@ npm start
 
 The app is available at http://localhost:8000. `npm start` also works from `backend/`. The service-role key must never be added to frontend code. For local-only demonstrations, set `DATABASE_PROVIDER=local` and `DATA_FILE=backend/data.json` when launching from the repository root; the test runners use isolated temporary local data.
 
-Supabase persists entities in relational tables with foreign keys, unique constraints, indexes, and RLS. The backend still maintains one in-memory application model per process, so run one server instance. PostgreSQL uniqueness prevents two active appointments or pending payment intents claiming the same doctor/time slot.
+Supabase persists entities in relational tables with foreign keys, unique constraints, indexes, and RLS. The backend still maintains one in-memory application model per process, so run one server instance. PostgreSQL uniqueness prevents two active appointments or pending payment intents claiming the same doctor/time slot. QR wallet deduction, transaction creation, and appointment confirmation are one locked PostgreSQL RPC transaction; other application writes still use the existing persistence model.
 
 ### Environment variables
 
-The backend automatically loads the repository-root `.env` when started from either the repository root or `backend/`. `SUPABASE_URL` must be the HTTPS Project URL from Supabase settings, not a PostgreSQL connection string. Keep `.env` private; it is ignored by Git.
+The backend automatically loads the repository-root `.env` when started from either the repository root or `backend/`. `SUPABASE_URL` must be the HTTPS Project URL from Supabase settings, not a PostgreSQL connection string. Keep `.env` private; it is ignored by Git. `DEMO_PAYMENT_ENABLED=true` enables the Medicare academic wallet. For a deployment, set `APP_BASE_URL` to its HTTPS URL. For local testing, the backend detects a private LAN IPv4 address when `APP_BASE_URL` is blank; an explicit reachable LAN URL takes precedence. The server binds to `HOST=0.0.0.0` by default so other devices can reach it. Keep the computer on trusted Wi-Fi and allow the app's port through the OS firewall only on the private network.
 
 ### Existing Supabase database migration
 
-Do not remove the existing `medicare_state` table. First back up your project, then execute these SQL files manually in this order:
+Do not remove the existing `medicare_state` table. First back up your project, then follow the matching path in [`supabase/migration_guide.md`](supabase/migration_guide.md). A fresh project uses only `setup.sql`; an existing relational 9.1 project applies any missing numbered migrations, ending with migration 004. Do not run `schema.sql` and `setup.sql` one after the other.
 
 1. [`supabase/migrations/001_backup_legacy_state.sql`](supabase/migrations/001_backup_legacy_state.sql) to copy the legacy row to `medicare_state_backup` without changing `medicare_state`. Skip this step if the legacy table does not exist.
-2. [`supabase/setup.sql`](supabase/setup.sql) to create or complete the relational schema, including the Health Tracker tables. If PostgREST immediately reports a missing relation, wait briefly for the cache reload and restart the backend.
+2. [`supabase/setup.sql`](supabase/setup.sql) only when initializing a fresh project or when the existing tables already match this schema. For an existing older relational project, apply its missing incremental migrations instead of assuming `CREATE TABLE IF NOT EXISTS` upgrades old columns.
 
 Then preview and run the importer from the repository root:
 
@@ -49,7 +49,7 @@ npm run migrate:supabase -- --source=supabase
 
 To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project. After `setup.sql`, optionally run [`supabase/seed.sql`](supabase/seed.sql) to add fictional department names; it does not overwrite existing departments or create demo accounts.
 
-If a project already has the earlier 9.1 relational schema installed, apply [`supabase/migrations/002_daily_wellness_tracker.sql`](supabase/migrations/002_daily_wellness_tracker.sql) for the Health Tracker, then [`supabase/migrations/003_virtual_consultation.sql`](supabase/migrations/003_virtual_consultation.sql) for scheduled Jitsi consultations. Do not apply incremental migrations after the current complete `setup.sql`.
+For an existing earlier 9.1 relational schema, apply the missing migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, then [`supabase/migrations/004_dynamic_qr_wallet.sql`](supabase/migrations/004_dynamic_qr_wallet.sql). If migrations 002 and 003 are already installed, run only migration 004. A fresh project needs only `setup.sql`, which contains all four migration outcomes.
 
 ### Demo accounts
 
@@ -62,9 +62,9 @@ Existing demo accounts use `Demo123!`: patient, sarah, rahman, hasan, nusrat, re
 - **Receptionist:** Queue & Billing, Register Patient.
 - **Admin:** doctor and patient management, department management, financial reports, activity logs.
 
-Health records, wellness check-ins, symptoms, lab results, reminders, appointments, prescriptions, payment intents, sessions, notifications, and doctor schedules use the backend API and relational persistence. Patient health sharing is opt-in and limited to doctors assigned to the patient's visits; private notes and lab attachment paths are not shared. The tracker does not upload lab files, provide guaranteed browser alarms, diagnose conditions, or recommend treatment. bKash hosted checkout is enabled only with explicitly configured authorized sandbox credentials. Nagad remains demo-only; no wallet PINs or OTPs are collected.
+Health records, wellness check-ins, symptoms, lab results, reminders, appointments, prescriptions, payment intents, QR payment sessions, demo wallets, notifications, and doctor schedules use the backend API and relational persistence. Patient health sharing is opt-in and limited to doctors assigned to the patient's visits; private notes and lab attachment paths are not shared. The tracker does not upload lab files, provide guaranteed browser alarms, diagnose conditions, or recommend treatment.
 
-The current backend is not horizontally scalable, and multi-record operations are not yet wrapped in database RPC transactions. This is an academic demo, not production clinical software.
+The current backend is not horizontally scalable. The QR payment and appointment confirmation is transaction-wrapped; unrelated multi-record operations are not. This is an academic demo, not production clinical software.
 
 ## Tests
 
@@ -94,13 +94,29 @@ The regression runners use temporary local JSON files and a mocked Supabase REST
 
 There was no Vercel configuration in the repository. If an existing Vercel project was configured with the former nested folder as its Root Directory, change **Project Settings → General → Root Directory** to `.` and redeploy. The current backend starts a long-running Node HTTP listener, which is not a Vercel serverless function; a Vercel deployment will need a serverless API adapter or a separate host for the backend. No nonfunctional Vercel configuration was added.
 
-## Payment sandbox
+## Medicare dynamic QR demo wallet
+
+The Telemedicine checkout creates a new 5-minute QR for each appointment. The QR contains a cryptographically random, single-session token; only its SHA-256 hash is stored. The mobile page requires the patient's Medicare account and shows only the merchant, reference, fee, and virtual balance—never patient or medical details. The first wallet has BDT 5,000 of non-redeemable fictional credits. No deposits, withdrawals, real wallet numbers, PINs, passwords, OTPs, or real money are involved.
+
+The desktop checkout polls Medicare for payment status and stops when the payment reaches a terminal state. A successful locked database transaction deducts the server-stored fee, records a unique simulated transaction, and confirms the appointment. Medicare then creates the appointment's Jitsi room once; the checkout can retry room setup without charging again. Patients print receipts from the checkout or payment history. An administrator can reset demo credits in **Administration → Fictional demo wallets**; reset actions are recorded in wallet history.
+
+For two-device local testing, copy `.env.example` to `.env`. The backend can detect the LAN address automatically; set `APP_BASE_URL` explicitly when the computer has multiple network interfaces or the detected address is not the one the phone can reach:
+
+```text
+HOST=0.0.0.0
+APP_BASE_URL=http://192.168.1.25:8000
+DEMO_PAYMENT_ENABLED=true
+```
+
+Replace `192.168.1.25` with the trusted computer's actual private IP. Start the server with `npm start`, open the same LAN URL on the desktop, then scan its QR using a phone on that trusted network and sign in with the fictional patient account. For deployment, use the public HTTPS application URL. Ensure the deployment supports persistent PostgreSQL storage, HTTPS, and the long-running backend routes; the repository's current server is not a serverless deployment.
+
+The `qrcode` npm dependency is already declared. Fresh installs use the existing backend manifest and lockfile.
+
+## Optional legacy bKash sandbox adapter
 
 The bKash adapter follows the [official Tokenized Checkout without Agreement guide](https://developer.bka.sh/docs/tokenized-without-agreement.md), including [Grant Token](https://developer.bka.sh/docs/grant-token.md), [Create Payment](https://developer.bka.sh/docs/create-payment-3.md), [Execute Payment](https://developer.bka.sh/docs/execute-payment-4.md), and [Query Payment](https://developer.bka.sh/docs/query-payment.md). Test only with authorized sandbox credentials.
 
-For authorized sandbox checkout, set `BKASH_SANDBOX_ENABLED=true` and configure `BKASH_APP_KEY`, `BKASH_APP_SECRET`, `BKASH_USERNAME`, `BKASH_PASSWORD`, and a public HTTPS `BKASH_CALLBACK_BASE_URL` in the server-only `.env`. Medicare redirects only to the genuine hosted checkout URL returned by the bKash sandbox API; it never constructs or substitutes a public demo homepage URL. The callback and server-side provider verification determine payment status.
-
-Without authorized sandbox credentials, the Telemedicine checkout uses the **Medicare Academic Payment Simulator**. Select a doctor and slot, click **Start Demo Payment**, and verify the displayed fictional code in the Medicare interface. No wallet number, PIN, password, or OTP is collected; the code is not an SMS or official bKash verification. Successful simulation creates a `TEST-` transaction, saves the demo payment, confirms the appointment, and provides a printable receipt labelled as not verified by bKash. This flow processes no real money. Demo payment verification challenges are held in server memory and are not persisted.
+The current Telemedicine checkout does not invoke this optional legacy adapter. The dynamic QR wallet is the project presentation payment flow and requires no provider credentials.
 
 ## Scheduled Jitsi consultations
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="stylesheet" href="/css/medicare.css">
+    <link rel="stylesheet" href="/css/legacy-nav.css">
+    <title>Medicare QR Checkout</title>
+    <style>
+        .qr-panel{max-width:980px;margin:0 auto}
+        .academic-label{display:inline-block;padding:7px 12px;border-radius:20px;background:#fff2cf;color:#76570d;font-size:13px;font-weight:750}
+        .checkout-grid{display:grid;grid-template-columns:minmax(250px,340px) 1fr;gap:26px;align-items:center}
+        .qr-frame{background:white;border:1px solid #dce9e7;border-radius:16px;padding:18px;text-align:center}
+        .qr-frame img{display:block;width:min(100%,320px);height:auto;margin:auto}
+        .qr-frame p{margin-bottom:0}
+        .payment-link{margin-top:16px;text-align:left}
+        .payment-link code{display:block;max-height:110px;overflow:auto;padding:10px;border:1px solid #dce9e7;border-radius:8px;background:#f7fbfa;overflow-wrap:anywhere;user-select:all}
+        .payment-link .actions{margin-top:10px}
+        .payment-details{display:grid;grid-template-columns:minmax(140px,1fr) 1fr;gap:12px}
+        .payment-details dt{color:#60787e}.payment-details dd{margin:0;font-weight:700;overflow-wrap:anywhere}
+        .reference{font:700 15px ui-monospace,monospace}
+        .status{padding:12px 14px;border-radius:10px;background:#edf6f5;margin:18px 0}
+        .status[data-state=Completed]{background:#e5f7ea;color:#155d31}
+        .status[data-state=Failed],.status[data-state=Cancelled],.status[data-state=Expired]{background:#fff0ed;color:#922e24}
+        [hidden]{display:none!important}
+        @media(max-width:700px){.checkout-grid{grid-template-columns:1fr}.payment-details{grid-template-columns:1fr 1fr}.qr-frame img{width:min(100%,280px)}}
+    </style>
+</head>
+<body>
+    <div class="shell">
+        <aside class="side" id="moduleNav"></aside>
+        <main class="main">
+            <header class="top"><strong>✚ Medicare / Academic Payment</strong><a href="/telemedicine/patient.html">Return to Medicare</a></header>
+            <section class="panel qr-panel">
+                <span class="academic-label">ACADEMIC DEMO MODE · NO REAL MONEY</span>
+                <h1>Scan to pay with Medicare Demo Wallet</h1>
+                <p class="muted">Scan this unique, time-limited QR code using another device signed in to the patient demo account.</p>
+                <div class="checkout-grid">
+                    <div class="qr-frame">
+                        <img id="paymentQr" alt="Unique Medicare demo payment QR code">
+                        <p><strong>Scan to Pay</strong></p>
+                        <div class="payment-link">
+                            <strong>Decoded payment URL</strong>
+                            <code id="paymentUrl">Loading payment link…</code>
+                            <div class="actions">
+                                <a class="btn secondary" id="openPaymentPage" target="_blank" rel="noopener noreferrer" hidden>Open Payment Page</a>
+                                <button type="button" class="secondary" id="copyPaymentLink" disabled>Copy Payment Link</button>
+                            </div>
+                            <p id="copyPaymentMessage" class="muted" role="status" aria-live="polite"></p>
+                        </div>
+                    </div>
+                    <div>
+                        <dl class="payment-details">
+                            <dt>Doctor</dt><dd id="doctorName">Loading…</dd>
+                            <dt>Appointment</dt><dd id="appointmentTime">Loading…</dd>
+                            <dt>Consultation fee</dt><dd id="amount">Loading…</dd>
+                            <dt>Payment reference</dt><dd class="reference" id="paymentReference">Loading…</dd>
+                            <dt>Expires in</dt><dd id="countdown">—</dd>
+                        </dl>
+                        <p class="status" id="paymentStatus" data-state="Pending" role="status" aria-live="polite">Waiting for payment confirmation…</p>
+                        <p id="roomStatus" class="muted"></p>
+                        <div class="actions">
+                            <button type="button" class="secondary" id="cancelPayment">Cancel Payment</button>
+                            <button type="button" class="secondary" id="regenerateQr" hidden>Regenerate QR Code</button>
+                            <button type="button" id="printReceipt" hidden>Print Demo Receipt</button>
+                            <button type="button" class="secondary" id="retryRoom" hidden>Retry Consultation Room Setup</button>
+                            <a class="btn secondary" href="/telemedicine/patient.html">Return to Medicare</a>
+                        </div>
+                        <p class="muted">The QR contains a scoped authorization token. It displays no patient medical information and cannot be used with a real wallet.</p>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+    <script src="/js/api.js"></script>
+    <script src="/js/module.js"></script>
+    <script src="/js/navigation.js"></script>
+    <script src="/js/legacy-nav.js"></script>
+    <script src="/telemedicine/qr-checkout.js"></script>
+</body>
+</html>

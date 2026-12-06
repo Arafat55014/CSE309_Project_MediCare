@@ -53,7 +53,11 @@
         const res = await fetch(getApiBase() + path, Object.assign({}, options, { headers }));
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-            if(res.status===401 && path!=='/auth/login'){clearSession();location.replace('/login.html');}
+            if(res.status===401 && path!=='/auth/login'){
+                const returnTo=location.pathname==='/telemedicine/demo-pay.html'?location.pathname+location.search:'';
+                clearSession();
+                location.replace('/login.html'+(returnTo?'?returnTo='+encodeURIComponent(returnTo):''));
+            }
             const err = new Error(data.error || 'Request failed (' + res.status + ')');
             err.status = res.status;
             err.details = data.details;

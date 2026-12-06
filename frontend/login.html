@@ -37,7 +37,17 @@ form.addEventListener("submit", async function(e) {
 
         if (data.user.role === "patient") {
 
-            window.location.href = "portal.html";
+            const returnTo = new URLSearchParams(window.location.search).get("returnTo");
+
+            if (returnTo && returnTo.startsWith("/telemedicine/demo-pay.html?token=")) {
+
+                window.location.replace(returnTo);
+
+            } else {
+
+                window.location.href = "portal.html";
+
+            }
 
         } else if (
             data.user.role === "doctor" ||
