@@ -51,6 +51,9 @@ const numericKeys = new Set([
     'sleep_minutes', 'water_amount', 'activity_minutes'
 ]);
 const ignoredMigrationKeys = new Set(['created_at', 'updated_at']);
+const SUPABASE_REQUEST_TIMEOUT_MS = 20000;
+const MAX_READ_RETRIES = 1;
+const READ_RETRY_DELAY_MS = 200;
 
 function diagnosticError(message, diagnostic) {
     const error = new Error(message);
@@ -67,6 +70,34 @@ function safeNetworkCode(error) {
     return typeof code === 'string' && /^(?:E[A-Z_]+|UND_ERR_[A-Z_]+)$/.test(code)
         ? code
         : undefined;
+}
+
+function logRequestDiagnostic(event, details) {
+    console.warn(JSON.stringify({
+        event,
+        operation: details.operation,
+        table: details.table,
+        durationMs: details.durationMs,
+        attempt: details.attempt,
+        ...(details.httpStatus ? { httpStatus: details.httpStatus } : {}),
+        ...(details.code ? { code: details.code } : {}),
+        ...(details.category ? { category: details.category } : {})
+    }));
+}
+
+function isRetryableFetchError(error) {
+    return error?.name === 'TimeoutError'
+        || error?.name === 'AbortError'
+        || error?.name === 'TypeError'
+        || Boolean(safeNetworkCode(error));
+}
+
+function isRetryableStatus(status) {
+    return [408, 425, 429, 500, 502, 503, 504].includes(status);
+}
+
+function retryDelay(attempt) {
+    return new Promise(resolve => setTimeout(resolve, READ_RETRY_DELAY_MS * attempt));
 }
 
 function sameValue(key, left, right) {
@@ -909,84 +940,136 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
     let lastRows = emptyRows();
 
     async function request(table, method, query = '', payload) {
-        let response;
-        try {
-            response = await fetchImpl(`${projectUrl}/rest/v1/${table}${query}`, {
-                method,
-                headers: {
-                    apikey: serviceRoleKey,
-                    Authorization: `Bearer ${serviceRoleKey}`,
-                    Accept: 'application/json',
-                    ...(payload ? {
-                        'Content-Type': 'application/json',
-                        Prefer: 'resolution=merge-duplicates,return=minimal'
-                    } : {})
-                },
-                ...(payload ? { body: JSON.stringify(payload) } : {}),
-                signal: AbortSignal.timeout(15000)
-            });
-        } catch (cause) {
-            const code = safeNetworkCode(cause);
-            throw diagnosticError(
-                `Unable to reach Supabase PostgREST for table "${table}"; check the network and SUPABASE_URL.`,
-                {
-                    operation: method,
-                    table,
-                    category: cause?.name === 'TimeoutError' ? 'timeout' : 'network',
-                    ...(code ? { code } : {})
-                }
-            );
-        }
-        if (!response.ok) {
-            let code;
+        const startedAt = Date.now();
+        let attempt = 0;
+        while (true) {
+            attempt += 1;
+            let response;
             try {
-                const body = await response.json();
-                code = safePostgrestCode(body?.code);
-            } catch {
-                // The HTTP status still provides a useful diagnostic when PostgREST returns no JSON.
-            }
-            const category = response.status === 404 || code === 'PGRST204' || code === 'PGRST205'
-                ? 'schema'
-                : response.status === 401 || response.status === 403 || code === '42501'
-                    ? 'permissions'
-                    : 'http';
-            const guidance = response.status === 404
-                ? ` Table "public.${table}" is missing or not yet in the PostgREST schema cache; apply supabase/setup.sql and allow the schema cache to reload.`
-                : response.status === 401 || response.status === 403
-                    ? ' Verify the server-only SUPABASE_SERVICE_ROLE_KEY and service_role table/schema permissions.'
-                    : ' Apply supabase/setup.sql and verify the project URL and service-role key.';
-            const error = diagnosticError(
-                `Supabase ${method} ${table} failed (HTTP ${response.status}${code ? `, ${code}` : ''}).${guidance}`,
-                {
-                    operation: method,
-                    table,
-                    category,
-                    httpStatus: response.status,
-                    ...(code ? { code } : {})
+                response = await fetchImpl(`${projectUrl}/rest/v1/${table}${query}`, {
+                    method,
+                    headers: {
+                        apikey: serviceRoleKey,
+                        Authorization: `Bearer ${serviceRoleKey}`,
+                        Accept: 'application/json',
+                        ...(payload ? {
+                            'Content-Type': 'application/json',
+                            Prefer: 'resolution=merge-duplicates,return=minimal'
+                        } : {})
+                    },
+                    ...(payload ? { body: JSON.stringify(payload) } : {}),
+                    signal: AbortSignal.timeout(SUPABASE_REQUEST_TIMEOUT_MS)
+                });
+            } catch (cause) {
+                const code = safeNetworkCode(cause);
+                const category = cause?.name === 'TimeoutError' ? 'timeout' : 'network';
+                if (method === 'GET' && attempt <= MAX_READ_RETRIES && isRetryableFetchError(cause)) {
+                    logRequestDiagnostic('medicare_supabase_read_retry', {
+                        operation: method, table, attempt, durationMs: Date.now() - startedAt, category, code
+                    });
+                    await retryDelay(attempt);
+                    continue;
                 }
-            );
-            if (response.status === 409) error.status = 409;
-            throw error;
-        }
-        if (method === 'GET') {
-            try {
-                const result = await response.json();
-                if (!Array.isArray(result)) throw new Error('Expected an array response.');
-                return result;
-            } catch {
+                const durationMs = Date.now() - startedAt;
+                const details = {
+                    operation: method, table, category, durationMs, attempts: attempt,
+                    retryable: isRetryableFetchError(cause),
+                    ...(code ? { code } : {})
+                };
+                logRequestDiagnostic('medicare_supabase_request_failed', {
+                    ...details, attempt
+                });
                 throw diagnosticError(
-                    `Supabase returned an invalid response for table "${table}".`,
-                    { operation: method, table, category: 'invalid_response' }
+                    `Unable to reach Supabase PostgREST for table "${table}"; check the network and SUPABASE_URL.`,
+                    details
                 );
             }
+            if (!response.ok) {
+                let code;
+                try {
+                    const body = await response.json();
+                    code = safePostgrestCode(body?.code);
+                } catch {
+                    // The HTTP status still provides a useful diagnostic when PostgREST returns no JSON.
+                }
+                if (method === 'GET' && attempt <= MAX_READ_RETRIES && isRetryableStatus(response.status)) {
+                    logRequestDiagnostic('medicare_supabase_read_retry', {
+                        operation: method, table, attempt, durationMs: Date.now() - startedAt,
+                        httpStatus: response.status, code, category: 'http'
+                    });
+                    await retryDelay(attempt);
+                    continue;
+                }
+                const category = response.status === 404 || code === 'PGRST204' || code === 'PGRST205'
+                    ? 'schema'
+                    : response.status === 401 || response.status === 403 || code === '42501'
+                        ? 'permissions'
+                        : 'http';
+                const guidance = response.status === 404
+                    ? ` Table "public.${table}" is missing or not yet in the PostgREST schema cache; apply supabase/setup.sql and allow the schema cache to reload.`
+                    : response.status === 401 || response.status === 403 || code === '42501'
+                        ? ' Verify the server-only SUPABASE_SERVICE_ROLE_KEY and service_role table/schema permissions.'
+                        : ' Apply supabase/setup.sql and verify the project URL and service-role key.';
+                const durationMs = Date.now() - startedAt;
+                const error = diagnosticError(
+                    `Supabase ${method} ${table} failed (HTTP ${response.status}${code ? `, ${code}` : ''}).${guidance}`,
+                    {
+                        operation: method,
+                        table,
+                        category,
+                        httpStatus: response.status,
+                        durationMs,
+                        attempts: attempt,
+                        retryable: isRetryableStatus(response.status),
+                        ...(code ? { code } : {})
+                    }
+                );
+                logRequestDiagnostic('medicare_supabase_request_failed', {
+                    ...error.databaseDiagnostic, attempt
+                });
+                if (response.status === 409) error.status = 409;
+                throw error;
+            }
+            if (method === 'GET') {
+                try {
+                    const result = await response.json();
+                    if (!Array.isArray(result)) throw new Error('Expected an array response.');
+                    const durationMs = Date.now() - startedAt;
+                    if (durationMs >= 1000) {
+                        logRequestDiagnostic('medicare_supabase_request_slow', {
+                            operation: method, table, attempt, durationMs
+                        });
+                    }
+                    return result;
+                } catch {
+                    const durationMs = Date.now() - startedAt;
+                    throw diagnosticError(
+                        `Supabase returned an invalid response for table "${table}".`,
+                        { operation: method, table, category: 'invalid_response', durationMs, attempts: attempt }
+                    );
+                }
+            }
+            const durationMs = Date.now() - startedAt;
+            if (durationMs >= 1000) {
+                logRequestDiagnostic('medicare_supabase_request_slow', {
+                    operation: method, table, attempt, durationMs
+                });
+            }
+            return null;
         }
-        return null;
     }
 
     async function readTable(name) {
         const allRows = [];
+        const columns = name === 'users'
+            ? 'id,username,role,full_name,password_hash,email,phone,created_at,updated_at'
+            : '*';
         for (let offset = 0; ; offset += 1000) {
-            const page = await request(name, 'GET', `?select=*&limit=1000&offset=${offset}`);
+            const page = await request(
+                name,
+                'GET',
+                `?select=${columns}&limit=1000${offset ? `&offset=${offset}` : ''}`
+            );
             allRows.push(...page);
             if (page.length < 1000) return allRows;
         }
@@ -1004,7 +1087,7 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify(payload),
-                signal: AbortSignal.timeout(15000)
+                signal: AbortSignal.timeout(SUPABASE_REQUEST_TIMEOUT_MS)
             });
         } catch (cause) {
             const code = safeNetworkCode(cause);
@@ -1057,9 +1140,10 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
     }
 
     async function read() {
-        const results = [];
-        for (let offset = 0; offset < TABLES.length; offset += 4) {
-            const batch = await Promise.all(TABLES.slice(offset, offset + 4).map(async table => [
+        const results = [['users', await readTable('users')]];
+        const remainingTables = TABLES.filter(table => table.name !== 'users');
+        for (let offset = 0; offset < remainingTables.length; offset += 4) {
+            const batch = await Promise.all(remainingTables.slice(offset, offset + 4).map(async table => [
                 table.name,
                 await readTable(table.name)
             ]));

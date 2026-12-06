@@ -469,6 +469,56 @@ test('Supabase startup reports missing schema and service-role permissions witho
     );
 });
 
+test('Supabase reads retry a transient timeout once, while writes are never retried', async () => {
+    let userReads = 0;
+    const readStorage = createStorage({
+        env: {
+            DATABASE_PROVIDER: 'supabase',
+            SUPABASE_URL: 'https://medicare-test.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-key'
+        },
+        fetchImpl: async (url, options) => {
+            if (new URL(url).pathname.endsWith('/users') && options.method === 'GET') {
+                userReads += 1;
+                if (userReads === 1) {
+                    const error = new Error('temporary request timeout');
+                    error.name = 'TimeoutError';
+                    throw error;
+                }
+            }
+            return options.method === 'GET'
+                ? { ok: true, json: async () => [] }
+                : { ok: true };
+        }
+    });
+    const initial = { users: [], visits: [] };
+    assert.equal(await readStorage.load(initial), initial);
+    assert.equal(userReads, 2);
+
+    let writes = 0;
+    const writeStorage = createStorage({
+        env: {
+            DATABASE_PROVIDER: 'supabase',
+            SUPABASE_URL: 'https://medicare-test.supabase.co',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-key'
+        },
+        fetchImpl: async (_url, options) => {
+            if (options.method === 'POST') {
+                writes += 1;
+                return { ok: false, status: 503, json: async () => ({ code: 'PGRST000' }) };
+            }
+            return { ok: true, json: async () => [] };
+        }
+    });
+    await assert.rejects(writeStorage.save({
+        users: [{ id: 'patient-1', username: 'patient', role: 'patient', fullName: 'Patient', password: 'hash' }],
+        visits: [],
+        doctors: [],
+        sessions: {}
+    }));
+    assert.equal(writes, 1);
+});
+
 test('local JSON storage remains explicit and round-trips the Medicare state', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'medicare-storage-'));
     const file = path.join(directory, 'state.json');

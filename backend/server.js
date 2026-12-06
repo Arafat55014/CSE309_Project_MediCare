@@ -24,6 +24,7 @@ function account(username,role,fullName,extra={}){return {username,role,fullName
 const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],consultations:[],consultationEvents:[],consultationReminderPreferences:{},paymentSessions:[],demoWallets:[],demoWalletTransactions:[],health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
 let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
 let initializationStatus='initializing',initializationStage='configure_storage',databaseStartupError=null;
+let initializationAttempt=0,nextInitializationRetryAt=0,databaseReadyPromise=null;
 const demoPaymentChallenges=new Map();
 let qrPaymentQueue=Promise.resolve();
 const jitsiDomain=String(process.env.JITSI_DOMAIN||'meet.jit.si').trim().toLowerCase();
@@ -963,6 +964,9 @@ function startupDiagnostic(error){
  if(typeof source.table==='string'&&/^[a-z][a-z0-9_]*$/i.test(source.table))diagnostic.table=source.table;
  if(Number.isInteger(source.httpStatus)&&source.httpStatus>=100&&source.httpStatus<=599)diagnostic.httpStatus=source.httpStatus;
  if(typeof source.code==='string'&&/^[A-Z0-9_]+$/.test(source.code))diagnostic.code=source.code;
+ if(Number.isSafeInteger(source.durationMs)&&source.durationMs>=0)diagnostic.durationMs=source.durationMs;
+ if(Number.isSafeInteger(source.attempts)&&source.attempts>0)diagnostic.requestAttempts=source.attempts;
+ if(source.retryable===true)diagnostic.retryable=true;
  if(error===storageConfigurationError){
   const message=String(error?.message||'');
   diagnostic.reason=message.includes('requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY')
@@ -997,7 +1001,12 @@ async function handleHealthz(req,res){
  res.statusCode=healthy?200:503;
  return res.end(JSON.stringify({
   status:healthy?'ok':'degraded',
-  initialization:{status:initializationStatus,stage:initializationStage,...(diagnostic?{diagnostic}:{})},
+  initialization:{
+   status:initializationStatus,stage:initializationStage,attempt:initializationAttempt,
+   ...(databaseStartupError?.databaseDiagnostic?.retryable===true
+    ?{retryInMs:Math.max(0,nextInitializationRetryAt-Date.now())}:{}),
+   ...(diagnostic?{diagnostic}:{})
+  },
   database:{
    provider:storage?.mode||'unconfigured',
    connectivity,
@@ -1022,31 +1031,72 @@ const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Op
 const port=Number(process.env.PORT||8000);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer between 1 and 65535.');
 if(!host||host.includes('/')||host.includes(' '))throw new Error('HOST must be a hostname or bind address.');
-const databaseReady=initializeDatabase().then(()=>{
- initializationStatus='ready';
- initializationStage='ready';
-},error=>{
- databaseStartupError=error;
- initializationStatus='failed';
- const diagnostic=startupDiagnostic(error);
- console.error(JSON.stringify({event:'medicare_database_startup_failed',...diagnostic}));
-});
+function startDatabaseInitialization(){
+ if(databaseReadyPromise)return databaseReadyPromise;
+ initializationAttempt+=1;
+ initializationStatus='initializing';
+ initializationStage='configure_storage';
+ databaseStartupError=null;
+ if(initializationAttempt>1){
+  saveQueue=Promise.resolve();
+  saveFailure=null;
+ }
+ const startedAt=Date.now();
+ databaseReadyPromise=(async()=>{
+  try{
+   await initializeDatabase();
+   initializationStatus='ready';
+   initializationStage='ready';
+   nextInitializationRetryAt=0;
+   console.info(JSON.stringify({
+    event:'medicare_database_startup_ready',
+    attempt:initializationAttempt,
+    durationMs:Date.now()-startedAt
+   }));
+   return true;
+  }catch(error){
+   databaseStartupError=error;
+   initializationStatus='failed';
+   const diagnostic={
+    ...startupDiagnostic(error),
+    attempt:initializationAttempt,
+    durationMs:Date.now()-startedAt
+   };
+   console.error(JSON.stringify({event:'medicare_database_startup_failed',...diagnostic}));
+   const retryable=error?.databaseDiagnostic?.retryable===true;
+   const backoffMs=Math.min(30000,1000*2**Math.min(initializationAttempt-1,5));
+   nextInitializationRetryAt=retryable?Date.now()+backoffMs:Number.POSITIVE_INFINITY;
+   return false;
+  }
+ })().finally(()=>{databaseReadyPromise=null;});
+ return databaseReadyPromise;
+}
+async function ensureDatabaseInitialized(){
+ if(initializationStatus==='ready')return true;
+ if(databaseReadyPromise)return databaseReadyPromise;
+ if(Date.now()<nextInitializationRetryAt)return false;
+ return startDatabaseInitialization();
+}
 if(process.env.VERCEL==='1'){
  module.exports=async function vercelHandler(req,res){
   let requestPath='';
   try{requestPath=new URL(req.url||'/',`https://${req.headers.host||'localhost'}`).pathname;}
   catch{}
   if(requestPath==='/api/healthz')return server.emit('request',req,res);
-  await databaseReady;
-  if(initializationStatus!=='ready'){
+  const ready=await ensureDatabaseInitialized();
+  if(!ready){
    res.statusCode=503;
    res.setHeader('Content-Type','application/json; charset=utf-8');
    res.setHeader('Cache-Control','no-store');
+   if(Number.isFinite(nextInitializationRetryAt)){
+    res.setHeader('Retry-After',String(Math.max(1,Math.ceil((nextInitializationRetryAt-Date.now())/1000))));
+   }
    return res.end(JSON.stringify({error:'Database startup failed'}));
   }
   return server.emit('request',req,res);
  };
 }else{
+ const databaseReady=startDatabaseInitialization();
  databaseReady.then(()=>{
   if(initializationStatus!=='ready'){process.exitCode=1;return;}
   server.listen(port,host,()=>{
