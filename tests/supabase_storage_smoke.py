@@ -2,27 +2,34 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 
 root = pathlib.Path(__file__).resolve().parents[1]
 state_lock = threading.Lock()
-remote_state = {'payload': None}
+remote_rows = {}
 
 
 class SupabaseMock(BaseHTTPRequestHandler):
     def do_GET(self):
-        if not self.path.startswith('/rest/v1/medicare_state?'):
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith('/rest/v1/'):
             self.send_error(404)
             return
+        table = parsed.path.rsplit('/', 1)[-1]
+        query = urllib.parse.parse_qs(parsed.query)
+        offset = int(query.get('offset', ['0'])[0])
+        limit = int(query.get('limit', ['1000'])[0])
         with state_lock:
-            payload = remote_state['payload']
-        body = json.dumps([] if payload is None else [{'payload': payload}]).encode()
+            rows = list(remote_rows.get(table, []))[offset:offset + limit]
+        body = json.dumps(rows).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -30,14 +37,43 @@ class SupabaseMock(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if not self.path.startswith('/rest/v1/medicare_state?on_conflict=id'):
+        parsed = urllib.parse.urlparse(self.path)
+        if not parsed.path.startswith('/rest/v1/'):
             self.send_error(404)
             return
+        table = parsed.path.rsplit('/', 1)[-1]
+        query = urllib.parse.parse_qs(parsed.query)
+        conflict = query.get('on_conflict', ['id'])[0]
+        key = conflict.split(',')[0]
         size = int(self.headers['Content-Length'])
-        row = json.loads(self.rfile.read(size))
+        incoming = json.loads(self.rfile.read(size))
         with state_lock:
-            remote_state['payload'] = row['payload']
+            rows = remote_rows.setdefault(table, [])
+            for row in incoming:
+                index = next((i for i, current in enumerate(rows) if current.get(key) == row.get(key)), None)
+                if index is None:
+                    rows.append(row)
+                else:
+                    rows[index] = {**rows[index], **row}
         self.send_response(201)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        table = parsed.path.rsplit('/', 1)[-1]
+        filters = urllib.parse.parse_qs(parsed.query)
+        with state_lock:
+            rows = remote_rows.get(table, [])
+            remote_rows[table] = [
+                row for row in rows
+                if not any(
+                    re.fullmatch(r'eq\.(.*)', values[0])
+                    and str(row.get(key)) == re.fullmatch(r'eq\.(.*)', values[0]).group(1)
+                    for key, values in filters.items()
+                )
+            ]
+        self.send_response(204)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
@@ -73,12 +109,17 @@ def start_server():
         ['node', 'server.js'],
         cwd=root / 'backend',
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE
     )
     for _ in range(100):
         if process.poll() is not None:
-            raise RuntimeError('Medicare failed to start against the mock Supabase REST API')
+            output, error = process.communicate()
+            raise RuntimeError(
+                'Medicare failed to start against the mock Supabase REST API: '
+                + error.decode(errors='replace')
+                + output.decode(errors='replace')
+            )
         try:
             if requests.get(base, timeout=0.3).ok:
                 return process
@@ -120,7 +161,10 @@ try:
     })
     appointment = call('POST', '/v7/payments/' + intent['id'], token, {'outcome': 'success'})
     assert appointment['paymentStatus'] == 'Paid' and appointment['status'] == 'Confirmed'
-    assert remote_state['payload']['health'][session['user']['id']][0]['id'] == record['id']
+    assert any(row['id'] == record['id'] and row['patient_id'] == session['user']['id']
+               for row in remote_rows['health_records'])
+    assert any(row['id'] == intent['id'] and row['transaction_id'] == appointment['transactionId']
+               for row in remote_rows['payment_intents'])
 
     stop_server(process)
     process = start_server()

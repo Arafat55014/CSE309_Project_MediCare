@@ -1,5 +1,13 @@
 # Changelog
 
+## 9.1.0
+
+- Replaced the Supabase single-row JSONB application-state adapter with per-entity relational persistence and normalized tables.
+- Added relational constraints, indexes, server-only RLS permissions, patient profiles, schedules, payment intents, reminders, prescriptions, and notification storage.
+- Added an idempotent legacy-state importer with dry-run mode, conflict detection, local backups, and verification.
+- Added Supabase environment template and migration / relationship documentation.
+- Updated the Supabase persistence smoke tests to validate relational records and persistence after restart.
+
 ## 9.0.0
 
 - Added Health Tracker custom date ranges, searchable measurement history, and CSV export.

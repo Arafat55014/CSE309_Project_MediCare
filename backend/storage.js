@@ -1,0 +1,737 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
+const TABLES = [
+    { name: 'users', key: 'id' },
+    { name: 'patients', key: 'user_id' },
+    { name: 'doctors', key: 'id' },
+    { name: 'sessions', key: 'token' },
+    { name: 'appointments', key: 'unique_id' },
+    { name: 'prescriptions', key: 'id' },
+    { name: 'prescription_items', key: 'id' },
+    { name: 'prescription_tests', key: 'id' },
+    { name: 'health_records', key: 'id' },
+    { name: 'health_record_shares', key: 'patient_id' },
+    { name: 'medicine_reminders', key: 'id' },
+    { name: 'medicine_reminder_times', key: 'id' },
+    { name: 'medicine_logs', key: 'id' },
+    { name: 'doctor_slots', key: 'id' },
+    { name: 'payment_intents', key: 'id' },
+    { name: 'notifications', key: 'id' },
+    { name: 'doctor_catalogs', key: 'doctor_id' },
+    { name: 'consultation_messages', key: 'id' }
+];
+
+const UPSERT_ORDER = TABLES;
+const DELETE_ORDER = [...TABLES].reverse();
+const emptyRows = () => Object.fromEntries(TABLES.map(table => [table.name, []]));
+const keyOf = (table, row) => String(row[table.key]);
+const splitId = value => String(value ?? '');
+const firstTime = value => typeof value === 'string' ? value.slice(0, 5) : value;
+const timestampKeys = new Set(['created_at', 'paid_at', 'expires_at', 'measured_at']);
+const numericKeys = new Set([
+    'amount', 'consultation_fee', 'age', 'experience_years', 'remaining_stock',
+    'source_index', 'item_index', 'systolic_bp', 'diastolic_bp', 'pulse_bpm',
+    'glucose_mgdl', 'spo2_pct', 'temperature_c', 'height_cm', 'weight_kg'
+]);
+const ignoredMigrationKeys = new Set(['created_at', 'updated_at']);
+
+function sameValue(key, left, right) {
+    if (left == null || right == null) return left == null && right == null;
+    if (numericKeys.has(key)) return Number(left) === Number(right);
+    if (key === 'start_time' || key === 'end_time' || key === 'reminder_time') {
+        return String(left).slice(0, 5) === String(right).slice(0, 5);
+    }
+    if (timestampKeys.has(key)) return Date.parse(left) === Date.parse(right);
+    if (Array.isArray(left) || Array.isArray(right)) return JSON.stringify(left) === JSON.stringify(right);
+    return String(left) === String(right);
+}
+
+function equal(left, right) {
+    if (!left || !right) return left === right;
+    return Object.entries(right).every(([key, value]) =>
+        key === 'updated_at' || sameValue(key, left[key], value)
+    );
+}
+
+function toRows(state) {
+    const rows = emptyRows();
+    const users = Array.isArray(state.users) ? state.users : [];
+    const patientsByUsername = new Map(users.map(user => [user.username, user]));
+    const doctors = Array.isArray(state.doctors) ? state.doctors : [];
+    const doctorById = new Map(doctors.map(doctor => [String(doctor.id), doctor]));
+
+    rows.users = users.map(user => ({
+        id: String(user.id),
+        username: user.username,
+        role: user.role,
+        full_name: user.fullName,
+        password_hash: user.password,
+        email: user.email || null,
+        phone: user.phone || null,
+        created_at: user.createdAt || new Date(0).toISOString(),
+        updated_at: user.updatedAt || new Date(0).toISOString()
+    }));
+    rows.patients = users.filter(user => user.role === 'patient').map(user => ({
+        user_id: String(user.id),
+        mrn: user.mrn || null,
+        age: user.age ?? null,
+        gender: user.gender || null,
+        blood_group: user.bloodGroup || null,
+        allergies: user.allergies || null,
+        created_at: user.createdAt || new Date(0).toISOString(),
+        updated_at: user.updatedAt || new Date(0).toISOString()
+    }));
+
+    rows.doctors = doctors.map(doctor => {
+        const account = patientsByUsername.get(doctor.username);
+        if (!account) {
+            throw new Error(`Doctor ${doctor.id} has no matching user account.`);
+        }
+        return {
+            id: String(doctor.id),
+            user_id: String(account.id),
+            full_name: doctor.full_name,
+            specialty: doctor.specialty || doctor.department_name || 'General',
+            department_name: doctor.department_name || doctor.specialty || 'General',
+            qualification: doctor.qualification || null,
+            experience_years: Number.isInteger(doctor.experience_years) ? doctor.experience_years : null,
+            consultation_fee: Number(doctor.consultationFee ?? doctor.consultation_fee ?? 0),
+            availability: state.availability?.[doctor.id] || doctor.availability || 'Available',
+            created_at: doctor.createdAt || new Date(0).toISOString(),
+            updated_at: doctor.updatedAt || new Date(0).toISOString()
+        };
+    });
+
+    rows.sessions = Object.entries(state.sessions || {}).map(([token, session]) => ({
+        token,
+        user_id: String(session.id),
+        expires_at: new Date(Number(session.expires)).toISOString(),
+        created_at: new Date(0).toISOString()
+    }));
+
+    rows.appointments = (state.visits || []).map(visit => {
+        const patient = patientsByUsername.get(visit.patientAccount);
+        return {
+            unique_id: String(visit.uniqueId),
+            patient_id: patient ? String(patient.id) : null,
+            patient_account: visit.patientAccount || null,
+            patient_name: visit.name || patient?.fullName || 'Patient',
+            doctor_id: String(visit.doctorId),
+            doctor_name: visit.doctorName || doctorById.get(String(visit.doctorId))?.full_name || 'Doctor',
+            department: visit.department || null,
+            appointment_date: visit.date || null,
+            start_time: visit.startTime || null,
+            status: visit.status || 'Waiting',
+            consultation_mode: visit.consultationMode || 'in-person',
+            room_code: visit.room_code || null,
+            demo_video_room: visit.demoVideoRoom || null,
+            complaints: visit.complaints || null,
+            amount: visit.amount ?? null,
+            payment_status: visit.paymentStatus || 'Unpaid',
+            payment_mode: visit.paymentMode || null,
+            payment_method: visit.paymentMethod || null,
+            transaction_id: visit.transactionId || null,
+            provider_payment_id: visit.providerPaymentId || null,
+            paid_at: visit.paidAt || null,
+            consultation_notes: visit.consultationNotes || null,
+            prescription_state: visit.prescriptionState || null,
+            diagnosis: Array.isArray(visit.diagnosis) ? visit.diagnosis : [],
+            prescription_complaints: visit.prescriptionComplaints || null,
+            advices: Array.isArray(visit.advices) ? visit.advices : [],
+            followup: visit.followup || null,
+            prescription_date: visit.prescriptionDate || null,
+            prescribed_by: visit.prescribedBy || null,
+            created_at: visit.createdAt || new Date(0).toISOString(),
+            updated_at: visit.updatedAt || new Date(0).toISOString()
+        };
+    });
+
+    rows.prescriptions = (state.visits || [])
+        .filter(visit => Array.isArray(visit.prescribedMedicines) || Array.isArray(visit.tests))
+        .map(visit => {
+            const patient = patientsByUsername.get(visit.patientAccount);
+            return {
+                id: `prescription:${visit.uniqueId}`,
+                appointment_id: String(visit.uniqueId),
+                patient_id: patient ? String(patient.id) : null,
+                doctor_id: String(visit.doctorId),
+                state: visit.prescriptionState || 'Final',
+                medical_history: visit.medicalHistory || null,
+                created_at: visit.createdAt
+                    || (visit.prescriptionDate ? new Date(`${visit.prescriptionDate}T00:00:00.000Z`).toISOString() : new Date(0).toISOString()),
+                updated_at: visit.updatedAt || new Date(0).toISOString()
+            };
+        });
+    rows.prescription_items = (state.visits || []).flatMap(visit =>
+        (visit.prescribedMedicines || []).map((item, index) => ({
+            id: `prescription:${visit.uniqueId}:item:${index}`,
+            prescription_id: `prescription:${visit.uniqueId}`,
+            item_index: index,
+            name: item.name,
+            strength: item.strength || null,
+            dosage: item.dosage || null,
+            frequency: item.frequency || item.timing || null,
+            duration: item.duration || null,
+            instructions: item.instructions || null
+        }))
+    );
+    rows.prescription_tests = (state.visits || []).flatMap(visit =>
+        (visit.tests || []).map((item, index) => ({
+            id: `prescription:${visit.uniqueId}:test:${index}`,
+            prescription_id: `prescription:${visit.uniqueId}`,
+            item_index: index,
+            name: typeof item === 'string' ? item : item.name,
+            instructions: typeof item === 'string' ? null : item.instructions || null
+        }))
+    );
+
+    rows.health_records = Object.entries(state.health || {}).flatMap(([patientId, records]) =>
+        (records || []).map(record => ({
+            id: String(record.id),
+            patient_id: patientId,
+            measured_at: record.measured_at,
+            systolic_bp: record.systolic_bp ?? null,
+            diastolic_bp: record.diastolic_bp ?? null,
+            pulse_bpm: record.pulse_bpm ?? null,
+            glucose_mgdl: record.glucose_mgdl ?? null,
+            spo2_pct: record.spo2_pct ?? null,
+            temperature_c: record.temperature_c ?? null,
+            height_cm: record.height_cm ?? null,
+            weight_kg: record.weight_kg ?? null,
+            bp_arm: record.bp_arm || null,
+            bp_position: record.bp_position || null,
+            bp_device: record.bp_device || null,
+            context: record.context || null,
+            notes: record.notes || null,
+            created_at: record.createdAt || new Date(0).toISOString(),
+            updated_at: record.updatedAt || new Date(0).toISOString()
+        }))
+    );
+    rows.health_record_shares = Object.entries(state.sharing || {}).map(([patientId, enabled]) => ({
+        patient_id: patientId,
+        enabled: Boolean(enabled),
+    }));
+
+    rows.medicine_reminders = Object.entries(state.reminders || {}).flatMap(([patientId, reminders]) =>
+        (reminders || []).map(reminder => ({
+            id: splitId(reminder.id),
+            patient_id: patientId,
+            name: reminder.name,
+            medicine_type: reminder.type || null,
+            strength: reminder.strength || null,
+            dosage: reminder.dosage,
+            start_date: reminder.startDate,
+            end_date: reminder.endDate,
+            meal_instruction: reminder.mealInstruction || null,
+            instructions: reminder.instruction || null,
+            notes: reminder.notes || null,
+            remaining_stock: reminder.stock ?? null,
+            last_notified: reminder.lastNotified || null,
+            source_appointment_id: reminder.sourceVisit || null,
+            source_index: reminder.sourceIndex ?? null,
+            created_at: reminder.createdAt || new Date(0).toISOString(),
+            updated_at: reminder.updatedAt || new Date(0).toISOString()
+        }))
+    );
+    rows.medicine_reminder_times = Object.entries(state.reminders || {}).flatMap(([, reminders]) =>
+        (reminders || []).flatMap(reminder => [...new Set([reminder.time, ...(reminder.times || [])].filter(Boolean))].map(time => ({
+            id: `${splitId(reminder.id)}:${time}`,
+            reminder_id: splitId(reminder.id),
+            reminder_time: time
+        })))
+    );
+    rows.medicine_logs = Object.entries(state.reminders || {}).flatMap(([, reminders]) =>
+        (reminders || []).flatMap(reminder => (reminder.takenDates || []).map((date, index) => ({
+            id: `log:${splitId(reminder.id)}:${date}:${index}`,
+            reminder_id: splitId(reminder.id),
+            logged_date: date,
+            reminder_time: reminder.time || '00:00',
+            status: 'taken',
+            notes: null,
+            created_at: new Date(0).toISOString()
+        })))
+    );
+
+    rows.doctor_slots = Object.entries(state.schedules || {}).flatMap(([doctorId, dates]) =>
+        Object.entries(dates || {}).flatMap(([date, times]) => (times || []).map(time => ({
+            id: `${doctorId}:${date}:${time}`,
+            doctor_id: String(doctorId),
+            slot_date: date,
+            start_time: time,
+            end_time: null,
+            available: true,
+            created_at: new Date(0).toISOString(),
+            updated_at: new Date(0).toISOString()
+        })))
+    );
+    rows.payment_intents = (state.paymentIntents || []).map(intent => ({
+        id: String(intent.id),
+        patient_id: String(intent.patientId),
+        doctor_id: String(intent.doctorId),
+        appointment_id: intent.visitId || null,
+        appointment_date: intent.date,
+        start_time: intent.startTime,
+        complaints: intent.complaints || null,
+        method: intent.method,
+        provider_id: intent.providerId,
+        mode: intent.mode,
+        amount: Number(intent.amount),
+        status: intent.status,
+        invoice_number: intent.invoiceNumber || null,
+        transaction_id: intent.transactionId || null,
+        provider_payment_id: intent.providerPaymentId || null,
+        checkout_url: intent.checkoutURL || null,
+        provider_status: intent.providerStatus || null,
+        failure_reason: intent.failureReason || null,
+        created_at: intent.createdAt,
+        expires_at: new Date(Number(intent.expiresAt)).toISOString(),
+        paid_at: intent.paidAt || null
+    }));
+    rows.notifications = Object.entries(state.notices || {}).flatMap(([userId, notices]) =>
+        (notices || []).map(notice => ({
+            id: String(notice.id),
+            recipient_id: userId,
+            message: notice.text,
+            read: Boolean(notice.read),
+            created_at: notice.at
+        }))
+    );
+    rows.doctor_catalogs = Object.entries(state.catalogs || {}).map(([doctorId, groups]) => ({
+        doctor_id: String(doctorId),
+        groups
+    }));
+    rows.consultation_messages = Object.entries(state.chats || {}).flatMap(([appointmentId, messages]) =>
+        (messages || []).map((message, index) => ({
+            id: `${appointmentId}:${index}`,
+            appointment_id: appointmentId,
+            sender_name: message.sender || 'User',
+            message: message.text,
+            created_at: message.at
+        }))
+    );
+
+    return rows;
+}
+
+function fromRows(rows, initialState) {
+    const state = {
+        ...initialState,
+        demoSeedV3: true,
+        users: rows.users.map(row => ({
+            id: row.id,
+            username: row.username,
+            role: row.role,
+            fullName: row.full_name,
+            password: row.password_hash,
+            ...(row.email ? { email: row.email } : {}),
+            ...(row.phone ? { phone: row.phone } : {})
+        })),
+        doctors: [],
+        sessions: {},
+        visits: [],
+        health: {},
+        reminders: {},
+        schedules: {},
+        sharing: {},
+        availability: {},
+        notices: {},
+        paymentIntents: [],
+        catalogs: {},
+        chats: {}
+    };
+    const patientById = new Map(rows.patients.map(row => [String(row.user_id), row]));
+    for (const user of state.users) {
+        const patient = patientById.get(String(user.id));
+        if (patient) {
+            if (patient.mrn) user.mrn = patient.mrn;
+            if (patient.age !== null) user.age = patient.age;
+            if (patient.gender) user.gender = patient.gender;
+            if (patient.blood_group) user.bloodGroup = patient.blood_group;
+            if (patient.allergies) user.allergies = patient.allergies;
+        }
+    }
+    const userById = new Map(state.users.map(user => [String(user.id), user]));
+    const doctorById = new Map();
+    state.doctors = rows.doctors.map(row => {
+        const doctor = {
+            id: row.id,
+            user_id: row.user_id,
+            username: userById.get(String(row.user_id))?.username,
+            full_name: row.full_name,
+            specialty: row.specialty,
+            department_name: row.department_name,
+            qualification: row.qualification || '',
+            experience_years: row.experience_years || 0,
+            consultationFee: Number(row.consultation_fee)
+        };
+        doctorById.set(String(doctor.id), doctor);
+        const user = userById.get(String(row.user_id));
+        if (user) user.doctorId = doctor.id;
+        if (row.availability !== 'Available') state.availability[doctor.id] = row.availability;
+        return doctor;
+    });
+    state.sessions = Object.fromEntries(rows.sessions.map(row => [
+        row.token,
+        { id: row.user_id, expires: Date.parse(row.expires_at) }
+    ]));
+
+    const prescriptionByAppointment = new Map(rows.prescriptions.map(row => [String(row.appointment_id), row]));
+    const itemsByPrescription = new Map();
+    for (const row of rows.prescription_items) {
+        const values = itemsByPrescription.get(row.prescription_id) || [];
+        values[row.item_index] = {
+            name: row.name,
+            ...(row.strength ? { strength: row.strength } : {}),
+            ...(row.dosage ? { dosage: row.dosage } : {}),
+            ...(row.frequency ? { timing: row.frequency } : {}),
+            ...(row.duration ? { duration: row.duration } : {}),
+            ...(row.instructions ? { instructions: row.instructions } : {})
+        };
+        itemsByPrescription.set(row.prescription_id, values);
+    }
+    const testsByPrescription = new Map();
+    for (const row of rows.prescription_tests) {
+        const values = testsByPrescription.get(row.prescription_id) || [];
+        values[row.item_index] = row.name;
+        testsByPrescription.set(row.prescription_id, values);
+    }
+    state.visits = rows.appointments.map(row => {
+        const doctor = doctorById.get(String(row.doctor_id));
+        const prescription = prescriptionByAppointment.get(String(row.unique_id));
+        const visit = {
+            uniqueId: row.unique_id,
+            name: row.patient_name,
+            patientAccount: row.patient_account || '',
+            doctorId: row.doctor_id,
+            doctorName: row.doctor_name,
+            ...(row.department ? { department: row.department } : {}),
+            ...(row.appointment_date ? { date: row.appointment_date } : {}),
+            ...(row.start_time ? { startTime: firstTime(row.start_time) } : {}),
+            status: row.status,
+            consultationMode: row.consultation_mode,
+            ...(row.room_code ? { room_code: row.room_code } : {}),
+            ...(row.demo_video_room ? { demoVideoRoom: row.demo_video_room } : {}),
+            ...(row.complaints ? { complaints: row.complaints } : {}),
+            ...(row.amount !== null ? { amount: Number(row.amount) } : {}),
+            paymentStatus: row.payment_status,
+            ...(row.payment_mode ? { paymentMode: row.payment_mode } : {}),
+            ...(row.payment_method ? { paymentMethod: row.payment_method } : {}),
+            ...(row.transaction_id ? { transactionId: row.transaction_id } : {}),
+            ...(row.provider_payment_id ? { providerPaymentId: row.provider_payment_id } : {}),
+            ...(row.paid_at ? { paidAt: row.paid_at } : {}),
+            ...(row.consultation_notes ? { consultationNotes: row.consultation_notes } : {}),
+            ...(row.prescription_state ? { prescriptionState: row.prescription_state } : {}),
+            ...(row.diagnosis?.length ? { diagnosis: row.diagnosis } : {}),
+            ...(row.prescription_complaints ? { prescriptionComplaints: row.prescription_complaints } : {}),
+            ...(row.advices?.length ? { advices: row.advices } : {}),
+            ...(row.followup ? { followup: row.followup } : {}),
+            ...(row.prescription_date ? { prescriptionDate: row.prescription_date } : {}),
+            ...(row.prescribed_by ? { prescribedBy: row.prescribed_by } : {})
+        };
+        if (prescription) {
+            const prescriptionId = prescription.id;
+            visit.prescriptionState = prescription.state;
+            if (prescription.medical_history) visit.medicalHistory = prescription.medical_history;
+            visit.prescribedMedicines = itemsByPrescription.get(prescriptionId) || [];
+            visit.tests = testsByPrescription.get(prescriptionId) || [];
+        }
+        if (doctor && !visit.department) visit.department = doctor.specialty;
+        return visit;
+    });
+
+    for (const row of rows.health_records) {
+        (state.health[row.patient_id] ||= []).push({
+            id: row.id,
+            measured_at: row.measured_at,
+            systolic_bp: row.systolic_bp,
+            diastolic_bp: row.diastolic_bp,
+            pulse_bpm: row.pulse_bpm,
+            glucose_mgdl: row.glucose_mgdl,
+            spo2_pct: row.spo2_pct,
+            temperature_c: row.temperature_c,
+            height_cm: row.height_cm,
+            weight_kg: row.weight_kg,
+            bp_arm: row.bp_arm || 'Not specified',
+            bp_position: row.bp_position || 'Not specified',
+            bp_device: row.bp_device || 'Not specified',
+            context: row.context || 'Not specified',
+            notes: row.notes || ''
+        });
+    }
+    for (const row of rows.health_record_shares) state.sharing[row.patient_id] = row.enabled;
+
+    const timesByReminder = new Map();
+    for (const row of rows.medicine_reminder_times) {
+        const values = timesByReminder.get(row.reminder_id) || [];
+        values.push(firstTime(row.reminder_time));
+        timesByReminder.set(row.reminder_id, values);
+    }
+    const logsByReminder = new Map();
+    for (const row of rows.medicine_logs) {
+        const values = logsByReminder.get(row.reminder_id) || [];
+        if (row.status === 'taken') values.push(row.logged_date);
+        logsByReminder.set(row.reminder_id, values);
+    }
+    for (const row of rows.medicine_reminders) {
+        const times = timesByReminder.get(String(row.id)) || [];
+        (state.reminders[row.patient_id] ||= []).push({
+            id: /^\d+$/.test(row.id) ? Number(row.id) : row.id,
+            name: row.name,
+            ...(row.medicine_type ? { type: row.medicine_type } : {}),
+            ...(row.strength ? { strength: row.strength } : {}),
+            dosage: row.dosage,
+            time: times[0] || '09:00',
+            ...(times.length > 1 ? { times } : {}),
+            startDate: row.start_date,
+            endDate: row.end_date,
+            ...(row.meal_instruction ? { mealInstruction: row.meal_instruction } : {}),
+            ...(row.instructions ? { instruction: row.instructions } : {}),
+            ...(row.notes ? { notes: row.notes } : {}),
+            ...(row.remaining_stock !== null ? { stock: row.remaining_stock } : {}),
+            takenDates: [...new Set(logsByReminder.get(String(row.id)) || [])],
+            lastNotified: row.last_notified || '',
+            ...(row.source_appointment_id ? { sourceVisit: row.source_appointment_id } : {}),
+            ...(row.source_index !== null ? { sourceIndex: row.source_index } : {})
+        });
+    }
+    for (const row of rows.doctor_slots) {
+        const dates = state.schedules[row.doctor_id] ||= {};
+        (dates[row.slot_date] ||= []).push(firstTime(row.start_time));
+    }
+    for (const row of rows.payment_intents) {
+        state.paymentIntents.push({
+            id: row.id,
+            patientId: row.patient_id,
+            doctorId: row.doctor_id,
+            ...(row.appointment_id ? { visitId: row.appointment_id } : {}),
+            date: row.appointment_date,
+            startTime: firstTime(row.start_time),
+            complaints: row.complaints || '',
+            method: row.method,
+            providerId: row.provider_id,
+            mode: row.mode,
+            amount: Number(row.amount),
+            status: row.status,
+            ...(row.invoice_number ? { invoiceNumber: row.invoice_number } : {}),
+            ...(row.transaction_id ? { transactionId: row.transaction_id } : {}),
+            ...(row.provider_payment_id ? { providerPaymentId: row.provider_payment_id } : {}),
+            ...(row.checkout_url ? { checkoutURL: row.checkout_url } : {}),
+            ...(row.provider_status ? { providerStatus: row.provider_status } : {}),
+            ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
+            createdAt: row.created_at,
+            expiresAt: Date.parse(row.expires_at),
+            ...(row.paid_at ? { paidAt: row.paid_at } : {})
+        });
+    }
+    for (const row of rows.notifications) {
+        (state.notices[row.recipient_id] ||= []).push({
+            id: row.id,
+            text: row.message,
+            at: row.created_at,
+            read: row.read
+        });
+    }
+    for (const row of rows.doctor_catalogs) state.catalogs[row.doctor_id] = row.groups;
+    for (const row of rows.consultation_messages) {
+        (state.chats[row.appointment_id] ||= []).push({
+            text: row.message,
+            sender: row.sender_name,
+            at: row.created_at
+        });
+    }
+    return state;
+}
+
+function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fetch } = {}) {
+    const mode = env.DATABASE_PROVIDER || (env.DATA_FILE ? 'local' : 'supabase');
+
+    if (mode === 'local') {
+        if (!localFile) throw new Error('DATA_FILE is required for local storage.');
+        return {
+            mode,
+            async read() {
+                if (!fs.existsSync(localFile)) return null;
+                return JSON.parse(fs.readFileSync(localFile, 'utf8'));
+            },
+            async load(initialState) {
+                const current = await this.read();
+                return current || initialState;
+            },
+            async save(state) {
+                fs.mkdirSync(path.dirname(localFile), { recursive: true });
+                fs.writeFileSync(localFile + '.tmp', JSON.stringify(state, null, 2));
+                fs.renameSync(localFile + '.tmp', localFile);
+            }
+        };
+    }
+
+    if (mode !== 'supabase') {
+        throw new Error('DATABASE_PROVIDER must be either "supabase" or "local".');
+    }
+
+    const projectUrl = String(env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (!projectUrl || !serviceRoleKey) {
+        throw new Error('Supabase storage requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.');
+    }
+
+    let parsedUrl;
+    try {
+        parsedUrl = new URL(projectUrl);
+    } catch {
+        throw new Error('SUPABASE_URL must be a valid Supabase project URL.');
+    }
+    const localHost = ['localhost', '127.0.0.1', '[::1]'].includes(parsedUrl.hostname);
+    if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && localHost)) {
+        throw new Error('SUPABASE_URL must use HTTPS except for a local Supabase development instance.');
+    }
+    if (parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+        throw new Error('SUPABASE_URL must be a plain project API URL without credentials, query parameters, or fragments.');
+    }
+    if (parsedUrl.port && !localHost) {
+        throw new Error('SUPABASE_URL must be the Supabase HTTPS Project URL, not a database connection string.');
+    }
+
+    let lastRows = emptyRows();
+
+    async function request(table, method, query = '', payload) {
+        let response;
+        try {
+            response = await fetchImpl(`${projectUrl}/rest/v1/${table}${query}`, {
+                method,
+                headers: {
+                    apikey: serviceRoleKey,
+                    Authorization: `Bearer ${serviceRoleKey}`,
+                    Accept: 'application/json',
+                    ...(payload ? {
+                        'Content-Type': 'application/json',
+                        Prefer: 'resolution=merge-duplicates,return=minimal'
+                    } : {})
+                },
+                ...(payload ? { body: JSON.stringify(payload) } : {}),
+                signal: AbortSignal.timeout(15000)
+            });
+        } catch {
+            throw new Error(`Unable to connect to Supabase table "${table}".`);
+        }
+        if (!response.ok) {
+            const error = new Error(`Supabase ${method} ${table} failed (HTTP ${response.status}). Apply supabase/schema.sql and verify the project URL and service-role key.`);
+            if (response.status === 409) error.status = 409;
+            throw error;
+        }
+        if (method === 'GET') {
+            try {
+                const result = await response.json();
+                if (!Array.isArray(result)) throw new Error('Expected an array response.');
+                return result;
+            } catch {
+                throw new Error(`Supabase returned an invalid response for table "${table}".`);
+            }
+        }
+        return null;
+    }
+
+    async function readTable(name) {
+        const allRows = [];
+        for (let offset = 0; ; offset += 1000) {
+            const page = await request(name, 'GET', `?select=*&limit=1000&offset=${offset}`);
+            allRows.push(...page);
+            if (page.length < 1000) return allRows;
+        }
+    }
+
+    async function read() {
+        const results = [];
+        for (let offset = 0; offset < TABLES.length; offset += 4) {
+            const batch = await Promise.all(TABLES.slice(offset, offset + 4).map(async table => [
+                table.name,
+                await readTable(table.name)
+            ]));
+            results.push(...batch);
+        }
+        lastRows = Object.fromEntries(results);
+        if (TABLES.every(table => lastRows[table.name].length === 0)) return null;
+        return fromRows(lastRows, {});
+    }
+
+    async function save(state) {
+        const nextRows = toRows(state);
+        for (const table of DELETE_ORDER) {
+            const nextKeys = new Set(nextRows[table.name].map(row => keyOf(table, row)));
+            for (const previous of lastRows[table.name]) {
+                const key = keyOf(table, previous);
+                if (!nextKeys.has(key)) {
+                    await request(
+                        table.name,
+                        'DELETE',
+                        `?${encodeURIComponent(table.key)}=eq.${encodeURIComponent(key)}`
+                    );
+                }
+            }
+        }
+        for (const table of UPSERT_ORDER) {
+            const previousByKey = new Map(lastRows[table.name].map(row => [keyOf(table, row), row]));
+            const changed = nextRows[table.name].filter(row => !equal(previousByKey.get(keyOf(table, row)), row));
+            if (changed.length) {
+                await request(
+                    table.name,
+                    'POST',
+                    `?on_conflict=${encodeURIComponent(table.key)}`,
+                    changed
+                );
+            }
+        }
+        lastRows = nextRows;
+    }
+
+    function planMerge(state) {
+        const incomingRows = toRows(state);
+        const inserts = emptyRows();
+        for (const table of UPSERT_ORDER) {
+            const existingByKey = new Map(lastRows[table.name].map(row => [keyOf(table, row), row]));
+            for (const incoming of incomingRows[table.name]) {
+                const key = keyOf(table, incoming);
+                const existing = existingByKey.get(key);
+                if (!existing) {
+                    inserts[table.name].push(incoming);
+                    continue;
+                }
+                const matching = Object.entries(incoming).every(([column, value]) =>
+                    ignoredMigrationKeys.has(column) || sameValue(column, existing[column], value)
+                );
+                if (!matching) {
+                    throw new Error(`Migration stopped because ${table.name} already contains different data for identifier "${key}".`);
+                }
+            }
+        }
+        return inserts;
+    }
+
+    async function merge(state) {
+        const inserts = planMerge(state);
+        for (const table of UPSERT_ORDER) {
+            const missing = inserts[table.name];
+            if (missing.length) {
+                await request(table.name, 'POST', `?on_conflict=${encodeURIComponent(table.key)}`, missing);
+                lastRows[table.name].push(...missing);
+            }
+        }
+    }
+
+    return {
+        mode,
+        read,
+        async load(initialState) {
+            const current = await read();
+            return current || initialState;
+        },
+        save,
+        merge,
+        validateMerge(state) {
+            planMerge(state);
+        }
+    };
+}
+
+module.exports = { createStorage, toRows, fromRows };

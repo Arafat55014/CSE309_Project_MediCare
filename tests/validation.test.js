@@ -161,35 +161,88 @@ test('bKash verification requires matching payment, invoice, amount, BDT sale, c
     }
 });
 
-test('Supabase storage loads and upserts the complete state using the server-only service role key', async () => {
+test('Supabase storage persists domain entities in relational tables and round-trips them', async () => {
     const env = {
         DATABASE_PROVIDER: 'supabase',
         SUPABASE_URL: 'https://medicare-test.supabase.co',
         SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-secret'
     };
     const calls = [];
-    let remoteState = { users: [{ id: 'patient-1' }], visits: [] };
+    const remoteRows = {};
+    const users = [
+        { id: 'patient-1', username: 'patient', role: 'patient', fullName: 'Demo Patient', password: 'hash', mrn: 'MRN-1', age: 30 },
+        { id: 'doctor-user-1', username: 'doctor', role: 'doctor', fullName: 'Dr. Demo', password: 'hash' }
+    ];
+    const initial = {
+        users,
+        doctors: [{
+            id: 'DOC-1', username: 'doctor', full_name: 'Dr. Demo', specialty: 'Medicine',
+            department_name: 'Medicine', consultationFee: 500, qualification: 'MBBS'
+        }],
+        visits: [{
+            uniqueId: 'visit-1', name: 'Demo Patient', patientAccount: 'patient',
+            doctorId: 'DOC-1', doctorName: 'Dr. Demo', date: '2026-12-10',
+            startTime: '09:00', status: 'Waiting', consultationMode: 'in-person',
+            paymentStatus: 'Unpaid'
+        }],
+        health: {
+            'patient-1': [{
+                id: 'record-1', measured_at: '2026-12-06T09:00:00.000Z',
+                pulse_bpm: 72, context: 'Resting', notes: ''
+            }]
+        },
+        reminders: {},
+        sharing: { 'patient-1': true },
+        sessions: {}
+    };
     const storage = createStorage({
         env,
         fetchImpl: async (url, options) => {
             calls.push({ url, options });
+            const parsed = new URL(url);
+            const table = parsed.pathname.split('/').at(-1);
+            remoteRows[table] ||= [];
             if (options.method === 'GET') {
-                return { ok: true, json: async () => [{ payload: remoteState }] };
+                const offset = Number(parsed.searchParams.get('offset') || 0);
+                const limit = Number(parsed.searchParams.get('limit') || 1000);
+                return { ok: true, json: async () => remoteRows[table].slice(offset, offset + limit) };
             }
-            remoteState = JSON.parse(options.body).payload;
+            if (options.method === 'POST') {
+                const rows = JSON.parse(options.body);
+                const key = parsed.searchParams.get('on_conflict');
+                for (const row of rows) {
+                    const index = remoteRows[table].findIndex(existing => existing[key] === row[key]);
+                    if (index < 0) remoteRows[table].push(row);
+                    else remoteRows[table][index] = { ...remoteRows[table][index], ...row };
+                }
+            }
             return { ok: true };
         }
     });
 
-    assert.deepEqual(await storage.load({ users: [], visits: [] }), remoteState);
-    await storage.save({ ...remoteState, health: { 'patient-1': [{ pulse_bpm: 72 }] } });
-    assert.equal(calls.length, 2);
-    assert.match(calls[0].url, /\/rest\/v1\/medicare_state\?id=eq\.true&select=payload$/);
-    assert.match(calls[1].url, /\/rest\/v1\/medicare_state\?on_conflict=id$/);
-    assert.equal(calls[0].options.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
-    assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY);
-    assert.equal(calls[1].options.headers.Prefer, 'resolution=merge-duplicates,return=minimal');
-    assert.deepEqual(remoteState.health['patient-1'], [{ pulse_bpm: 72 }]);
+    assert.equal(await storage.load({ users: [], visits: [] }).then(state => state.users.length), 0);
+    await storage.save(initial);
+    assert.equal(remoteRows.users.length, 2);
+    assert.equal(remoteRows.patients.length, 1);
+    assert.equal(remoteRows.doctors.length, 1);
+    assert.equal(remoteRows.appointments[0].unique_id, 'visit-1');
+    assert.equal(remoteRows.health_records[0].pulse_bpm, 72);
+    assert.equal(calls.every(call => !call.url.includes('medicare_state')), true);
+    const write = calls.find(call => call.options.method === 'POST');
+    assert.equal(write.options.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal(write.options.headers.Authorization, 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal(write.options.headers.Prefer, 'resolution=merge-duplicates,return=minimal');
+    const restored = await storage.read();
+    assert.equal(restored.users.find(user => user.id === 'patient-1').mrn, 'MRN-1');
+    assert.equal(restored.visits[0].uniqueId, 'visit-1');
+    assert.equal(restored.health['patient-1'][0].pulse_bpm, 72);
+    assert.equal(restored.sharing['patient-1'], true);
+    const writeCount = calls.filter(call => call.options.method === 'POST').length;
+    await storage.merge(initial);
+    assert.equal(calls.filter(call => call.options.method === 'POST').length, writeCount);
+    const conflictingState = structuredClone(initial);
+    conflictingState.users[0].fullName = 'Different name';
+    assert.throws(() => storage.validateMerge(conflictingState), /already contains different data/);
 });
 
 test('Supabase storage initializes an empty state and fails closed without credentials', async () => {
@@ -210,8 +263,15 @@ test('Supabase storage initializes an empty state and fails closed without crede
         }
     });
     assert.equal(await storage.load(initial), initial);
-    assert.equal(calls.length, 2);
-    assert.equal(JSON.parse(calls[1].options.body).id, true);
+    assert.equal(calls.length > 10, true);
+    assert.equal(calls.every(call => call.options.method === 'GET'), true);
+    assert.throws(() => createStorage({
+        env: {
+            DATABASE_PROVIDER: 'supabase',
+            SUPABASE_URL: 'postgresql://db.example.test:5432/postgres',
+            SUPABASE_SERVICE_ROLE_KEY: 'test-key'
+        }
+    }), /must use HTTPS/);
 });
 
 test('local JSON storage remains explicit and round-trips the Medicare state', async () => {
