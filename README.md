@@ -49,7 +49,7 @@ npm run migrate:supabase -- --source=supabase
 
 To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project. After `setup.sql`, optionally run [`supabase/seed.sql`](supabase/seed.sql) to add fictional department names; it does not overwrite existing departments or create demo accounts.
 
-If a project already has the earlier 9.1 relational schema installed, apply [`supabase/migrations/002_daily_wellness_tracker.sql`](supabase/migrations/002_daily_wellness_tracker.sql) in the SQL Editor to add the Health Tracker tables and context columns. This incremental migration is not needed after running the current complete `setup.sql`.
+If a project already has the earlier 9.1 relational schema installed, apply [`supabase/migrations/002_daily_wellness_tracker.sql`](supabase/migrations/002_daily_wellness_tracker.sql) for the Health Tracker, then [`supabase/migrations/003_virtual_consultation.sql`](supabase/migrations/003_virtual_consultation.sql) for scheduled Jitsi consultations. Do not apply incremental migrations after the current complete `setup.sql`.
 
 ### Demo accounts
 
@@ -96,4 +96,27 @@ There was no Vercel configuration in the repository. If an existing Vercel proje
 
 ## Payment sandbox
 
-The bKash adapter follows the [official Tokenized Checkout without Agreement guide](https://developer.bka.sh/docs/tokenized-without-agreement.md), including [Grant Token](https://developer.bka.sh/docs/grant-token.md), [Create Payment](https://developer.bka.sh/docs/create-payment-3.md), [Execute Payment](https://developer.bka.sh/docs/execute-payment-4.md), and [Query Payment](https://developer.bka.sh/docs/query-payment.md). Test only with authorized sandbox credentials. Without sandbox enablement and complete credentials, the app uses clearly labeled local demo checkouts.
+The bKash adapter follows the [official Tokenized Checkout without Agreement guide](https://developer.bka.sh/docs/tokenized-without-agreement.md), including [Grant Token](https://developer.bka.sh/docs/grant-token.md), [Create Payment](https://developer.bka.sh/docs/create-payment-3.md), [Execute Payment](https://developer.bka.sh/docs/execute-payment-4.md), and [Query Payment](https://developer.bka.sh/docs/query-payment.md). Test only with authorized sandbox credentials.
+
+For authorized sandbox checkout, set `BKASH_SANDBOX_ENABLED=true` and configure `BKASH_APP_KEY`, `BKASH_APP_SECRET`, `BKASH_USERNAME`, `BKASH_PASSWORD`, and a public HTTPS `BKASH_CALLBACK_BASE_URL` in the server-only `.env`. Medicare redirects only to the genuine hosted checkout URL returned by the bKash sandbox API; it never constructs or substitutes a public demo homepage URL. The callback and server-side provider verification determine payment status.
+
+Without authorized sandbox credentials, the Telemedicine checkout uses the **Medicare Academic Payment Simulator**. Select a doctor and slot, click **Start Demo Payment**, and verify the displayed fictional code in the Medicare interface. No wallet number, PIN, password, or OTP is collected; the code is not an SMS or official bKash verification. Successful simulation creates a `TEST-` transaction, saves the demo payment, confirms the appointment, and provides a printable receipt labelled as not verified by bKash. This flow processes no real money. Demo payment verification challenges are held in server memory and are not persisted.
+
+## Scheduled Jitsi consultations
+
+The patient and doctor portals share a consultation record created only after the appointment payment is confirmed. The record has one cryptographically random Jitsi room per appointment, stores UTC timestamps, and never puts patient names or medical information in the room URL. The appointment pages display times in `Asia/Dhaka`. The backend—not the browser countdown—enforces the configured early-join window (`CONSULTATION_EARLY_JOIN_MINUTES`, default `10`).
+
+Configure these server-only variables in the repository-root `.env`:
+
+```text
+JITSI_DOMAIN=meet.jit.si
+CONSULTATION_EARLY_JOIN_MINUTES=10
+PRESENTATION_DEMO_MODE=false
+PRESENTATION_DEMO_USERNAMES=patient,rahman
+```
+
+For an academic presentation, explicitly set `PRESENTATION_DEMO_MODE=true` and list only fictional patient/doctor usernames that are permitted to use the short-notice demo appointment. The sample accounts `patient` and `rahman` are allowlisted by the example value; the mode remains disabled by default. The patient uses **Create a 3-minute presentation appointment**, verifies the Medicare demo payment code, then joins from the waiting room; the assigned doctor starts the same appointment from **Consultation Appointments**. Normal booking rules are unchanged.
+
+The meeting page embeds the official Jitsi Meet IFrame API from the configured domain and offers an authorized external-link fallback. Browser camera/microphone permissions are requested by the browser/Jitsi; Medicare does not bypass host authentication. The waiting screen is a Medicare scheduling screen, not a Jitsi-secured lobby. `meet.jit.si` is a public service: room names are unguessable but are not access control, and Medicare cannot revoke a copied public URL. Use fictional accounts and records only. Do not use public Jitsi for clinical care or transmit real health details; production use requires an authenticated/private deployment and an appropriate privacy/security review.
+
+After confirming the base schema on an existing Supabase project, apply [`supabase/migrations/003_virtual_consultation.sql`](supabase/migrations/003_virtual_consultation.sql), then run [`supabase/verify.sql`](supabase/verify.sql). A fresh project needs only [`supabase/setup.sql`](supabase/setup.sql), which includes the consultation tables, indexes, RLS, service-role permissions, and PostgREST reload.

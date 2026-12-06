@@ -1,1 +1,195 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/css/medicare.css"><title>Medicare</title><link rel="stylesheet" href="/css/legacy-nav.css"></head><body><div class="shell"><aside class="side" id="moduleNav"></aside><main class="main"><header class="top"><strong>Medicare / Care workspace</strong></header><section class="hero"><h1>Consultation appointments</h1><p>Manage your assigned online and in-person visits.</p></section><section class="panel"><label>Filter by status</label><select id="filter"><option>All</option><option>Waiting</option><option>Confirmed</option><option>In-Consultation</option><option>Completed</option><option>Cancelled</option></select><div id="rows"></div></section><p class="muted">Academic prototype · fictional records only.</p></main></div><script src="/js/api.js"></script><script src="/js/module.js"></script><script src="/js/navigation.js"></script><script src="/js/legacy-nav.js"></script><script>requireRole('doctor');async function load(){const r=await A.apiFetch('/overview');$('rows').innerHTML=r.visits.filter(v=>$('filter').value==='All'||v.status===$('filter').value).map(v=>`<div class="item"><div><strong>${esc(v.name)}</strong><p>${esc(v.date)} · ${esc(v.startTime||'')} · ${esc(v.status)}</p><small>${esc(v.complaints||'')}</small></div><div class="actions">${v.status==='Waiting'?`<button data-id="${esc(v.uniqueId)}" data-action="confirm">Confirm</button>`:''}${['Waiting','Confirmed'].includes(v.status)?`<button data-id="${esc(v.uniqueId)}" data-action="cancel" class="secondary">Cancel</button>`:''}${['Waiting','Confirmed','In-Consultation','Completed'].includes(v.status)?`<button data-visit="${esc(v.uniqueId)}">Open consultation</button>`:''}${['Confirmed','In-Consultation'].includes(v.status)&&v.room_code&&v.consultationMode==='telemedicine'?`<a class="btn secondary" href="/telemedicine/video.html?room=${encodeURIComponent(v.room_code)}">Demo session</a>`:''}</div></div>`).join('')||'<p>No appointments.</p>'}$('filter').onchange=()=>load().catch(error);$('rows').onclick=async e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.visit){location.href='/workspace.html?mode=care&visit='+encodeURIComponent(b.dataset.visit);return}try{await A.apiFetch('/appointments/'+encodeURIComponent(b.dataset.id),{method:'PATCH',body:JSON.stringify({action:b.dataset.action})});load()}catch(e){error(e)}};load().catch(error);</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Consultation appointments | Medicare</title>
+    <link rel="stylesheet" href="/css/medicare.css">
+    <link rel="stylesheet" href="/css/legacy-nav.css">
+    <style>
+        .consultation-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+        .consultation-filters button[aria-pressed=true]{background:#087f78;color:#fff}
+        .consultation-card{display:grid;grid-template-columns:1fr;gap:12px;border:1px solid #d5e7e4;border-radius:14px;padding:18px;margin:12px 0;background:#fff}
+        .consultation-countdown{font-variant-numeric:tabular-nums;font-weight:700;color:#087f78}
+        .consultation-card .actions{display:flex;flex-wrap:wrap;gap:8px}
+    </style>
+</head>
+<body>
+    <div class="shell">
+        <aside class="side" id="moduleNav"></aside>
+        <main class="main">
+            <header class="top"><strong>Medicare / Care workspace</strong></header>
+            <section class="hero">
+                <h1>Consultation appointments</h1>
+                <p>Manage your assigned telemedicine consultations. Meeting links are released only to the assigned doctor and patient during the authorized join window.</p>
+            </section>
+            <section class="panel">
+                <label for="reminders">Consultation reminders</label>
+                <select id="reminders">
+                    <option value="off">Off</option>
+                    <option value="5">5 minutes before</option>
+                    <option value="15">15 minutes before</option>
+                    <option value="30">30 minutes before</option>
+                    <option value="60">1 hour before</option>
+                    <option value="1440">1 day before</option>
+                </select>
+                <p id="reminderStatus" role="status" class="muted"></p>
+                <nav class="consultation-filters" aria-label="Consultation filters">
+                    <button type="button" data-filter="today" aria-pressed="true">Today's Appointments</button>
+                    <button type="button" data-filter="upcoming" aria-pressed="false">Upcoming</button>
+                    <button type="button" data-filter="in-progress" aria-pressed="false">In Progress</button>
+                    <button type="button" data-filter="completed" aria-pressed="false">Completed</button>
+                    <button type="button" data-filter="cancelled" aria-pressed="false">Cancelled</button>
+                    <button type="button" data-filter="missed" aria-pressed="false">Missed</button>
+                </nav>
+                <p id="message" role="status" aria-live="polite"></p>
+                <div id="rows"><p class="muted">Loading consultations…</p></div>
+            </section>
+            <p class="muted">Academic demonstration · fictional data only · public Jitsi rooms are not appropriate for real clinical consultations.</p>
+        </main>
+    </div>
+    <script src="/js/api.js"></script>
+    <script src="/js/module.js"></script>
+    <script src="/js/navigation.js"></script>
+    <script src="/js/legacy-nav.js"></script>
+    <script>
+        requireRole('doctor');
+        const escape = CityCareAPI.escapeHtml;
+        const state = { upcoming: [], history: [], filter: 'today', timer: null, poller: null };
+        const dhakaDate = value => new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit'
+        }).format(new Date(value));
+        const dhakaDateTime = value => new Intl.DateTimeFormat('en-BD', {
+            timeZone: 'Asia/Dhaka', dateStyle: 'medium', timeStyle: 'short'
+        }).format(new Date(value));
+
+        function countdowns() {
+            document.querySelectorAll('[data-countdown]').forEach(node => {
+                if (node.dataset.status === 'In Progress') {
+                    node.textContent = 'Consultation in progress';
+                    return;
+                }
+                const secondsLeft = Math.floor((Date.parse(node.dataset.countdown) - Date.now()) / 1000);
+                if (!Number.isFinite(secondsLeft)) {
+                    node.textContent = 'Scheduled time unavailable';
+                    return;
+                }
+                if (secondsLeft <= 0) {
+                    node.textContent = 'Scheduled start time reached';
+                    return;
+                }
+                const days = Math.floor(secondsLeft / 86400);
+                const hours = Math.floor(secondsLeft % 86400 / 3600);
+                const minutes = Math.floor(secondsLeft % 3600 / 60);
+                const seconds = secondsLeft % 60;
+                node.textContent = `Starts in ${String(days).padStart(2, '0')} Days : ${String(hours).padStart(2, '0')} Hours : ${String(minutes).padStart(2, '0')} Minutes : ${String(seconds).padStart(2, '0')} Seconds`;
+            });
+        }
+
+        function selectedRows() {
+            const all = [...state.upcoming, ...state.history];
+            const today = dhakaDate(new Date().toISOString());
+            return all.filter(item => {
+                if (state.filter === 'today') return dhakaDate(item.scheduledAt) === today && !['Completed', 'Cancelled', 'Missed'].includes(item.status);
+                if (state.filter === 'upcoming') return ['Scheduled', 'Waiting', 'Rescheduled'].includes(item.status) && Date.parse(item.scheduledAt) > Date.now();
+                if (state.filter === 'in-progress') return item.status === 'In Progress';
+                if (state.filter === 'completed') return item.status === 'Completed';
+                if (state.filter === 'cancelled') return item.status === 'Cancelled';
+                return item.status === 'Missed';
+            }).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
+        }
+
+        function render() {
+            const items = selectedRows();
+            $('rows').innerHTML = items.map(item => `<article class="consultation-card">
+                <div>
+                    <h2>${escape(item.patientName)} · ${escape(item.specialty)}</h2>
+                    <p>Appointment ID: <strong>${escape(item.appointmentId)}</strong></p>
+                    <p>${escape(dhakaDateTime(item.scheduledAt))} · ${escape(item.durationMinutes)} minutes</p>
+                    <p>Payment: <strong>${escape(item.paymentStatus)}</strong> · Consultation: <strong>${escape(item.status)}</strong></p>
+                    ${['Completed', 'Cancelled', 'Missed'].includes(item.status) ? '' : `<p class="consultation-countdown" data-countdown="${escape(item.scheduledAt)}" data-status="${escape(item.status)}"></p>`}
+                    ${item.patientJoinedAt ? '<p class="muted">Patient connected to the Jitsi room.</p>' : ''}
+                </div>
+                <div class="actions">
+                    ${['Scheduled', 'Waiting', 'Rescheduled'].includes(item.status) ? `<button type="button" data-start="${escape(item.id)}" ${item.canJoin ? '' : 'disabled'} title="${item.canJoin ? '' : 'Available within the configured early-join window'}">Start Consultation</button>` : ''}
+                    ${item.status === 'In Progress' ? `<button type="button" data-end="${escape(item.id)}">Complete Consultation</button>` : ''}
+                    <a class="btn secondary" href="/workspace.html?mode=care&visit=${encodeURIComponent(item.appointmentId)}">View authorized patient health records</a>
+                    ${['In Progress', 'Completed'].includes(item.status) ? `<button type="button" class="secondary" data-prescription="${escape(item.appointmentId)}">Create / View Prescription</button>` : ''}
+                    ${['Scheduled', 'Waiting', 'Rescheduled'].includes(item.status) ? `<a class="btn secondary" href="/telemedicine/consultation-room.html?id=${encodeURIComponent(item.id)}">Open Medicare waiting room</a>` : ''}
+                </div>
+            </article>`).join('') || '<p class="muted">No appointments match this filter.</p>';
+            countdowns();
+        }
+
+        async function load() {
+            const [upcoming, history] = await Promise.all([
+                CityCareAPI.apiFetch('/consultations/upcoming'),
+                CityCareAPI.apiFetch('/consultations/history')
+            ]);
+            state.upcoming = upcoming;
+            state.history = history;
+            render();
+        }
+
+        async function loadReminders() {
+            const preference = await CityCareAPI.apiFetch('/consultations/reminders');
+            $('reminders').value = preference.enabled ? String(preference.reminderMinutes) : 'off';
+        }
+
+        $('reminders').onchange = async () => {
+            const value = $('reminders').value;
+            try {
+                await CityCareAPI.apiFetch('/consultations/reminders', {
+                    method: 'PUT',
+                    body: JSON.stringify({ enabled: value !== 'off', reminderMinutes: value === 'off' ? 30 : Number(value) })
+                });
+                $('reminderStatus').textContent = 'Reminder preference saved.';
+            } catch (error) {
+                $('reminderStatus').textContent = error.message;
+            }
+        };
+        document.querySelector('.consultation-filters').onclick = event => {
+            const button = event.target.closest('[data-filter]');
+            if (!button) return;
+            state.filter = button.dataset.filter;
+            document.querySelectorAll('[data-filter]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+            render();
+        };
+        $('rows').onclick = async event => {
+            const start = event.target.closest('[data-start]');
+            const end = event.target.closest('[data-end]');
+            const prescription = event.target.closest('[data-prescription]');
+            try {
+                if (start) {
+                    await CityCareAPI.apiFetch(`/consultations/${encodeURIComponent(start.dataset.start)}/start`, {
+                        method: 'POST', body: JSON.stringify({})
+                    });
+                    location.href = `/telemedicine/consultation-room.html?id=${encodeURIComponent(start.dataset.start)}`;
+                } else if (end) {
+                    await CityCareAPI.apiFetch(`/consultations/${encodeURIComponent(end.dataset.end)}/end`, {
+                        method: 'POST', body: JSON.stringify({})
+                    });
+                    await load();
+                } else if (prescription) {
+                    sessionStorage.setItem('activeVisitId', prescription.dataset.prescription);
+                    location.href = '/digital_prescription/prescription.html';
+                }
+            } catch (error) {
+                $('message').textContent = error.message;
+            }
+        };
+
+        Promise.all([load(), loadReminders()]).catch(error => {
+            $('message').textContent = error.message;
+        });
+        state.timer = setInterval(countdowns, 1000);
+        state.poller = setInterval(() => load().catch(error => {
+            $('message').textContent = error.message;
+        }), 20000);
+        window.addEventListener('beforeunload', () => {
+            clearInterval(state.timer);
+            clearInterval(state.poller);
+        });
+    </script>
+</body>
+</html>

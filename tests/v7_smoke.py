@@ -12,4 +12,13 @@ for method in ['Demo bKash','Demo Nagad']:
  b['method']=method;b['amount']=1
  x=call(p,'POST','/v7/payments',b);retry=call(p,'POST','/v7/payments',b);assert retry['id']==x['id'] and x['amount']==800 and x['status']=='Pending';assert not next(s for s in call(p,'GET','/slots?doctorId=DOC-002&date='+day)['slots'] if s['time']=='11:30')['available'];call(p,'POST','/v7/payments/'+x['id'],{'outcome':'failure'},402);assert any(y['id']==x['id'] and y['status']=='Failed' for y in call(p,'GET','/v7/payments'));assert next(s for s in call(p,'GET','/slots?doctorId=DOC-002&date='+day)['slots'] if s['time']=='11:30')['available']
  x=call(p,'POST','/v7/payments',b);call(p,'POST','/v7/payments/'+x['id'],{'outcome':'cancel'});assert any(y['id']==x['id'] and y['status']=='Cancelled' for y in call(p,'GET','/v7/payments'))
- x=call(p,'POST','/v7/payments',b);v=call(p,'POST','/v7/payments/'+x['id'],{'outcome':'success'});assert v['amount']==800 and v['paymentMethod']==method and v['status']=='Confirmed';assert call(p,'POST','/v7/payments/'+x['id'],{'outcome':'success'})['uniqueId']==v['uniqueId'];receipt=call(p,'GET','/v7/payments/'+x['id']+'/receipt');assert receipt['transactionId']==v['transactionId'] and receipt['status']=='Paid';call(p,'POST','/v7/payments',b,409);assert any(y['uniqueId']==v['uniqueId'] for y in call(d,'GET','/overview')['visits']);call(p,'PATCH','/appointments/'+v['uniqueId'],{'action':'cancel'});assert any(y['id']==x['id'] and y['status']=='Refunded' for y in call(p,'GET','/v7/payments'));print('PASS',method,'fee, failure, cancel, success, replay, slot, receipt, refund')
+ x=call(p,'POST','/v7/payments',b)
+ if method=='Demo bKash':
+  call(p,'POST','/v7/payments/'+x['id'],{'outcome':'success'},409)
+  challenge=call(p,'POST','/v7/payments/'+x['id']+'/demo-code',{})
+  call(p,'POST','/v7/payments/'+x['id']+'/demo-verify',{'code':'000000' if challenge['verificationCode']!='000000' else '000001'},400)
+  v=call(p,'POST','/v7/payments/'+x['id']+'/demo-verify',{'code':challenge['verificationCode']})
+ else:v=call(p,'POST','/v7/payments/'+x['id'],{'outcome':'success'})
+ assert v['amount']==800 and v['paymentMethod']==method and v['status']=='Confirmed';assert call(p,'POST','/v7/payments/'+x['id'],{'outcome':'success'})['uniqueId']==v['uniqueId'];receipt=call(p,'GET','/v7/payments/'+x['id']+'/receipt');assert receipt['transactionId']==v['transactionId'] and receipt['status']=='Paid'
+ if method=='Demo bKash':assert receipt['verificationLabel']=='Simulated demo payment; not verified by bKash'
+ call(p,'POST','/v7/payments',b,409);assert any(y['uniqueId']==v['uniqueId'] for y in call(d,'GET','/overview')['visits']);call(p,'PATCH','/appointments/'+v['uniqueId'],{'action':'cancel'});assert any(y['id']==x['id'] and y['status']=='Refunded' for y in call(p,'GET','/v7/payments'));print('PASS',method,'fee, failure, cancel, verification, replay, slot, receipt, refund')

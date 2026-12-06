@@ -10,6 +10,8 @@
 - Added the five-section Health Tracker with optional wellness check-ins, symptom logs, laboratory results, trends, searchable history, and patient-owned CRUD APIs.
 - Added an additive Supabase migration for tracker data, opt-in shared summaries for assigned doctors, and in-app reminder preferences.
 - Preserved clinical measurement entry and added API and browser regression coverage for ownership, same-day updates, sharing, and tracker history.
+- Added the credential-free Medicare Academic Payment Simulator with fictional code verification, persisted `TEST-` payments, confirmed appointments, and clearly labelled printable receipts; authorized bKash credentials continue to use hosted sandbox checkout.
+- Added scheduled Jitsi consultations with per-appointment random rooms, UTC scheduling, Dhaka-local countdowns, role/ownership and join-window checks, consultation history, reminders, and an explicitly gated short-notice presentation mode.
 
 ## 9.0.0
 

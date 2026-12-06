@@ -7,6 +7,9 @@ const TABLES = [
     { name: 'doctors', key: 'id' },
     { name: 'sessions', key: 'token' },
     { name: 'appointments', key: 'unique_id' },
+    { name: 'consultations', key: 'id' },
+    { name: 'consultation_events', key: 'id' },
+    { name: 'consultation_reminder_preferences', key: 'user_id' },
     { name: 'prescriptions', key: 'id' },
     { name: 'prescription_items', key: 'id' },
     { name: 'prescription_tests', key: 'id' },
@@ -32,7 +35,11 @@ const emptyRows = () => Object.fromEntries(TABLES.map(table => [table.name, []])
 const keyOf = (table, row) => String(row[table.key]);
 const splitId = value => String(value ?? '');
 const firstTime = value => typeof value === 'string' ? value.slice(0, 5) : value;
-const timestampKeys = new Set(['created_at', 'paid_at', 'expires_at', 'measured_at']);
+const timestampKeys = new Set([
+    'created_at', 'paid_at', 'expires_at', 'measured_at', 'scheduled_at',
+    'scheduled_end_at', 'doctor_joined_at', 'patient_joined_at', 'started_at',
+    'ended_at', 'previous_scheduled_at'
+]);
 const numericKeys = new Set([
     'amount', 'consultation_fee', 'age', 'experience_years', 'remaining_stock',
     'source_index', 'item_index', 'systolic_bp', 'diastolic_bp', 'pulse_bpm',
@@ -151,6 +158,42 @@ function toRows(state) {
             updated_at: visit.updatedAt || new Date(0).toISOString()
         };
     });
+
+    rows.consultations = (state.consultations || []).map(consultation => ({
+        id: String(consultation.id),
+        appointment_id: String(consultation.appointmentId),
+        patient_id: String(consultation.patientId),
+        doctor_id: String(consultation.doctorId),
+        meeting_provider: consultation.meetingProvider || 'jitsi',
+        meeting_room_id: consultation.meetingRoomId,
+        meeting_url: consultation.meetingURL,
+        scheduled_at: consultation.scheduledAt,
+        scheduled_end_at: consultation.scheduledEndAt,
+        duration_minutes: Number(consultation.durationMinutes),
+        consultation_status: consultation.status,
+        doctor_joined_at: consultation.doctorJoinedAt || null,
+        patient_joined_at: consultation.patientJoinedAt || null,
+        started_at: consultation.startedAt || null,
+        ended_at: consultation.endedAt || null,
+        created_at: consultation.createdAt,
+        updated_at: consultation.updatedAt || consultation.createdAt
+    }));
+    rows.consultation_events = (state.consultationEvents || []).map(event => ({
+        id: String(event.id),
+        consultation_id: String(event.consultationId),
+        appointment_id: String(event.appointmentId),
+        actor_id: event.actorId || null,
+        event_type: event.type,
+        previous_scheduled_at: event.previousScheduledAt || null,
+        scheduled_at: event.scheduledAt || null,
+        created_at: event.createdAt
+    }));
+    rows.consultation_reminder_preferences = Object.entries(state.consultationReminderPreferences || {}).map(([userId, preference]) => ({
+        user_id: String(userId),
+        enabled: preference.enabled !== false,
+        reminder_minutes: Number(preference.reminderMinutes || 30),
+        updated_at: preference.updatedAt || new Date(0).toISOString()
+    }));
 
     rows.prescriptions = (state.visits || [])
         .filter(visit => Array.isArray(visit.prescribedMedicines) || Array.isArray(visit.tests))
@@ -351,6 +394,7 @@ function toRows(state) {
         checkout_url: intent.checkoutURL || null,
         provider_status: intent.providerStatus || null,
         failure_reason: intent.failureReason || null,
+        presentation_demo: Boolean(intent.presentationDemo),
         created_at: intent.createdAt,
         expires_at: new Date(Number(intent.expiresAt)).toISOString(),
         paid_at: intent.paidAt || null
@@ -408,6 +452,9 @@ function fromRows(rows, initialState) {
         availability: {},
         notices: {},
         paymentIntents: [],
+        consultations: [],
+        consultationEvents: [],
+        consultationReminderPreferences: {},
         catalogs: {},
         chats: {}
     };
@@ -510,6 +557,40 @@ function fromRows(rows, initialState) {
         if (doctor && !visit.department) visit.department = doctor.specialty;
         return visit;
     });
+
+    state.consultations = rows.consultations.map(row => ({
+        id: row.id,
+        appointmentId: row.appointment_id,
+        patientId: row.patient_id,
+        doctorId: row.doctor_id,
+        meetingProvider: row.meeting_provider,
+        meetingRoomId: row.meeting_room_id,
+        meetingURL: row.meeting_url,
+        scheduledAt: row.scheduled_at,
+        scheduledEndAt: row.scheduled_end_at,
+        durationMinutes: Number(row.duration_minutes),
+        status: row.consultation_status,
+        ...(row.doctor_joined_at ? { doctorJoinedAt: row.doctor_joined_at } : {}),
+        ...(row.patient_joined_at ? { patientJoinedAt: row.patient_joined_at } : {}),
+        ...(row.started_at ? { startedAt: row.started_at } : {}),
+        ...(row.ended_at ? { endedAt: row.ended_at } : {}),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+    }));
+    state.consultationEvents = rows.consultation_events.map(row => ({
+        id: row.id,
+        consultationId: row.consultation_id,
+        appointmentId: row.appointment_id,
+        ...(row.actor_id ? { actorId: row.actor_id } : {}),
+        type: row.event_type,
+        ...(row.previous_scheduled_at ? { previousScheduledAt: row.previous_scheduled_at } : {}),
+        ...(row.scheduled_at ? { scheduledAt: row.scheduled_at } : {}),
+        createdAt: row.created_at
+    }));
+    state.consultationReminderPreferences = Object.fromEntries(rows.consultation_reminder_preferences.map(row => [
+        row.user_id,
+        { enabled: row.enabled, reminderMinutes: Number(row.reminder_minutes), updatedAt: row.updated_at }
+    ]));
 
     for (const row of rows.health_records) {
         (state.health[row.patient_id] ||= []).push({
@@ -650,6 +731,7 @@ function fromRows(rows, initialState) {
             ...(row.checkout_url ? { checkoutURL: row.checkout_url } : {}),
             ...(row.provider_status ? { providerStatus: row.provider_status } : {}),
             ...(row.failure_reason ? { failureReason: row.failure_reason } : {}),
+            presentationDemo: Boolean(row.presentation_demo),
             createdAt: row.created_at,
             expiresAt: Date.parse(row.expires_at),
             ...(row.paid_at ? { paidAt: row.paid_at } : {})

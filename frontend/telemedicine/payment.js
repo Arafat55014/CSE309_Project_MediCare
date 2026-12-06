@@ -4,6 +4,9 @@ let doctorId = '';
 let selectedTime = '';
 let currentIntent = null;
 let demoMode = false;
+let demoReceiptPaymentId = null;
+let presentationDemoDoctors = [];
+let countdownTimer = null;
 const date = $('date');
 const dialog = $('paymentDialog');
 date.min = new Date(Date.now() + 21600000).toISOString().slice(0, 10);
@@ -26,7 +29,9 @@ function drawDoctors() {
 async function loadSlots() {
     selectedTime = '';
     $('submit').disabled = true;
+    $('payWithBkash').disabled = true;
     $('chosen').textContent = '';
+    $('checkoutAppointment').textContent = date.value || 'Choose a date and time';
     if (!doctorId) return;
     try {
         const result = await A.apiFetch('/slots?doctorId=' + encodeURIComponent(doctorId) + '&date=' + encodeURIComponent(date.value));
@@ -41,22 +46,79 @@ async function paymentHistory() {
     $('payments').innerHTML = [...list].reverse().map(payment => `<div class="item">
         <div><strong>${esc(payment.method)} · ৳${esc(payment.amount)}</strong>
             <p class="muted">${esc(payment.date)} · ${esc(payment.startTime)} · ${esc(payment.transactionId || payment.id)}</p></div>
-        <div class="actions"><span class="tag">${esc(payment.status)}</span>
+        <div class="actions"><span class="tag">${esc(payment.mode === 'demo' && payment.status === 'Paid' ? 'Simulated · Paid (Demo Only)' : payment.status)}</span>
             ${['Paid', 'PaidUnbooked'].includes(payment.status) ? `<button type="button" class="secondary" data-receipt="${esc(payment.id)}">Print receipt</button>` : ''}</div>
     </div>`).join('') || '<p class="muted">No checkout transactions yet.</p>';
 }
 
 async function sessions() {
-    const result = await A.apiFetch('/overview');
-    $('sessions').innerHTML = result.visits.filter(visit => visit.consultationMode === 'telemedicine').map(visit => `<div class="item">
-        <div><strong>${esc(visit.doctorName)}</strong>
-            <p class="muted">${esc(visit.date)} · ${esc(visit.startTime)} · ${esc(visit.status)}</p>
-            <p class="muted">${esc(visit.paymentStatus || 'Unpaid')} ${visit.amount != null ? '· ৳' + esc(visit.amount) : ''} ${visit.transactionId ? '· ' + esc(visit.transactionId) : ''}</p></div>
-        <div class="actions">
-            ${['Confirmed', 'In-Consultation'].includes(visit.status) ? `<a class="btn" href="/telemedicine/video.html?room=${encodeURIComponent(visit.room_code)}">Open demo session</a>` : ''}
-            ${['Waiting', 'Confirmed'].includes(visit.status) ? `<button type="button" class="secondary" data-cancel="${esc(visit.uniqueId)}">Cancel</button><button type="button" class="secondary" data-reschedule="${esc(visit.uniqueId)}" data-doctor="${esc(visit.doctorId)}">Reschedule</button>` : ''}
+    const [upcoming, history] = await Promise.all([
+        A.apiFetch('/consultations/upcoming'),
+        A.apiFetch('/consultations/history')
+    ]);
+    $('upcomingConsultations').innerHTML = upcoming.map(consultation => consultationCard(consultation, false)).join('')
+        || '<p class="muted">No upcoming consultations.</p>';
+    $('consultationHistory').innerHTML = history.map(consultation => consultationCard(consultation, true)).join('')
+        || '<p class="muted">No consultation history yet.</p>';
+    updateCountdowns();
+    if (!countdownTimer) countdownTimer = setInterval(updateCountdowns, 1000);
+}
+
+function dhakaDateTime(value) {
+    return new Intl.DateTimeFormat('en-BD', {
+        timeZone: 'Asia/Dhaka',
+        dateStyle: 'medium',
+        timeStyle: 'short'
+    }).format(new Date(value));
+}
+
+function consultationCard(consultation, historical) {
+    const active = ['Scheduled', 'Waiting', 'Rescheduled'].includes(consultation.status)
+        && ['Waiting', 'Confirmed'].includes(consultation.appointmentStatus);
+    const windowLink = `/telemedicine/consultation-room.html?id=${encodeURIComponent(consultation.id)}`;
+    const joinLabel = consultation.canJoin ? 'Join Consultation' : 'Open Medicare waiting room';
+    return `<article class="consultation-card">
+        <img src="/images/doctor-placeholder.svg" alt="Profile illustration for ${esc(consultation.doctorName)}">
+        <div>
+            <h3>${esc(consultation.doctorName)} · ${esc(consultation.specialty)}</h3>
+            <p>Appointment ID: <strong>${esc(consultation.appointmentId)}</strong></p>
+            <p>${esc(dhakaDateTime(consultation.scheduledAt))} · ${esc(consultation.durationMinutes)} minutes</p>
+            <p>Fee: ৳${esc(consultation.fee)} · Payment: ${esc(consultation.paymentStatus)}</p>
+            <p>Consultation: <strong>${esc(consultation.status)}</strong> · Appointment: ${esc(consultation.appointmentStatus)}</p>
+            ${historical ? '' : `<p class="consultation-countdown" data-countdown="${esc(consultation.scheduledAt)}" data-consultation-status="${esc(consultation.status)}"></p>`}
+            ${consultation.doctorJoinedAt && !historical ? '<p class="muted">Doctor connected to the Jitsi room.</p>' : ''}
+            <div class="actions">
+                ${historical ? '' : `<a class="btn ${consultation.canJoin ? '' : 'secondary'}" href="${windowLink}">${joinLabel}</a>`}
+                ${active && !historical ? `<button type="button" class="secondary" data-reschedule="${esc(consultation.appointmentId)}" data-doctor="${esc(consultation.doctorId)}">Reschedule</button>
+                    <button type="button" class="secondary" data-cancel="${esc(consultation.id)}">Cancel appointment</button>` : ''}
+                ${historical && consultation.status === 'Completed' ? `<button type="button" class="secondary" data-prescription="${esc(consultation.appointmentId)}">View prescription</button>` : ''}
+            </div>
         </div>
-    </div>`).join('') || '<p>No sessions booked.</p>';
+    </article>`;
+}
+
+function updateCountdowns() {
+    document.querySelectorAll('[data-countdown]').forEach(element => {
+        const remaining = Date.parse(element.dataset.countdown) - Date.now();
+        if (!Number.isFinite(remaining)) {
+            element.textContent = 'Scheduled time unavailable';
+            return;
+        }
+        if (element.dataset.consultationStatus === 'In Progress') {
+            element.textContent = 'Consultation in progress';
+            return;
+        }
+        if (remaining <= 0) {
+            element.textContent = 'Your consultation is scheduled to start now.';
+            return;
+        }
+        const seconds = Math.floor(remaining / 1000);
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor(seconds % 86400 / 3600);
+        const minutes = Math.floor(seconds % 3600 / 60);
+        const rest = seconds % 60;
+        element.textContent = `Your consultation starts in: ${String(days).padStart(2, '0')} Days : ${String(hours).padStart(2, '0')} Hours : ${String(minutes).padStart(2, '0')} Minutes : ${String(rest).padStart(2, '0')} Seconds`;
+    });
 }
 
 async function printReceipt(id) {
@@ -69,7 +131,9 @@ async function printReceipt(id) {
             <style>body{font:16px Arial,sans-serif;max-width:680px;margin:40px auto;color:#18333b}
             h1{color:#087f78}dl{display:grid;grid-template-columns:180px 1fr;gap:12px}dt{font-weight:bold}
             @media print{button{display:none}}</style><h1>Medicare payment receipt</h1>
-            <p>Payment receipt · ${safe(receipt.status)}</p><dl>
+            <p>Payment receipt · ${safe(receipt.status)}</p>
+            ${receipt.mode === 'demo' ? `<p class="demo-receipt-warning">${safe(receipt.verificationLabel)}. This receipt is for an academic demonstration only.</p>` : ''}
+            <dl>
             <dt>Receipt / transaction ID</dt><dd>${safe(receipt.receiptNumber)}</dd>
             <dt>Patient</dt><dd>${safe(receipt.patientName)}</dd><dt>Doctor</dt><dd>${safe(receipt.doctorName)}</dd>
             <dt>Consultation</dt><dd>${safe(receipt.date)} at ${safe(receipt.startTime)}</dd>
@@ -88,12 +152,61 @@ async function printReceipt(id) {
 async function loadPaymentOptions() {
     const result = await A.apiFetch('/v7/payment-options');
     demoMode = result.mode === 'demo';
-    $('paymentMode').textContent = demoMode ? 'Local demo mode' : 'Authorized bKash sandbox';
+    $('paymentMode').textContent = demoMode ? 'Academic payment simulator' : 'Authorized bKash sandbox';
+    $('payWithBkash').textContent = demoMode ? 'Start Demo Payment' : 'Pay with bKash';
+    $('paymentHelp').textContent = demoMode
+        ? 'Academic simulator only. It never requests wallet credentials or processes real money.'
+        : 'Authorized sandbox checkout opens only the genuine bKash-hosted payment page.';
     $('paymentMethods').innerHTML = '<legend>Select a payment method</legend>' + result.methods.map((method, index) => `<label class="wallet ${method.id.toLowerCase().includes('bkash') ? 'bkash' : 'nagad'}">
         <input type="radio" name="wallet" value="${esc(method.id)}" ${index === 0 ? 'required' : ''}>
         <b>${esc(method.id.includes('bKash') ? 'bKash' : 'Nagad')}</b><small>${esc(method.label)}</small>
     </label>`).join('');
     $('paymentMethods').querySelectorAll('input').forEach(input => input.required = true);
+}
+
+async function loadPresentationDemoOptions() {
+    const options = await A.apiFetch('/consultations/demo-options');
+    presentationDemoDoctors = options.enabled ? options.doctors : [];
+    $('createPresentationDemo').hidden = !options.enabled;
+    $('presentationDemoHelp').hidden = !options.enabled;
+    updatePresentationDemoButton();
+}
+
+function updatePresentationDemoButton() {
+    const button = $('createPresentationDemo');
+    if (!button.hidden) {
+        button.disabled = !presentationDemoDoctors.some(doctor => doctor.id === doctorId);
+        $('presentationDemoHelp').textContent = button.disabled
+            ? 'Select an authorized presentation doctor (Dr. Rahman) to create the short demo appointment.'
+            : 'Fictional presentation appointment starts in about three minutes and still uses the Medicare demo-code verification.';
+    }
+}
+
+async function loadReminderPreference() {
+    const preference = await A.apiFetch('/consultations/reminders');
+    $('consultationReminder').value = preference.enabled ? String(preference.reminderMinutes) : 'off';
+}
+
+async function showAcademicDemoChallenge(intent) {
+    const doctor = doctors.find(item => item.id === intent.doctorId);
+    const appointment = `${intent.date} at ${intent.startTime} (Asia/Dhaka)`;
+    const details = `${doctor?.full_name || 'Medicare doctor'} · ${appointment} · Consultation fee: ৳${intent.amount}`;
+    const challenge = await A.apiFetch(`/v7/payments/${encodeURIComponent(intent.id)}/demo-code`, {
+        method: 'POST',
+        body: JSON.stringify({})
+    });
+    $('demoPendingDetails').textContent = details;
+    $('demoWalletIdentifier').textContent = challenge.walletIdentifier;
+    $('demoVerificationCode').textContent = challenge.verificationCode;
+    $('demoCodeInput').value = '';
+    $('demoCodeInput').disabled = false;
+    $('verifyDemoCode').disabled = false;
+    $('demoVerifyMessage').textContent = `Code expires in ${challenge.expiresInSeconds} seconds.`;
+    $('demoPaymentSuccess').hidden = true;
+    $('demoTransactionId').textContent = '';
+    $('printDemoReceipt').hidden = true;
+    $('demoPending').hidden = false;
+    $('message').textContent = 'Academic demo payment started. Verify the displayed demo code to confirm the appointment.';
 }
 
 $('specialty').onchange = drawDoctors;
@@ -103,23 +216,47 @@ $('doctors').onclick = event => {
     doctorId = button.dataset.id;
     const doctor = doctors.find(item => item.id === doctorId);
     $('selected').textContent = doctor.full_name;
+    $('checkoutDoctor').textContent = doctor.full_name;
     $('fee').textContent = '৳' + doctor.consultationFee;
+    updatePresentationDemoButton();
     loadSlots();
     $('booking').scrollIntoView({ behavior: 'smooth' });
 };
+async function startPresentationDemo() {
+    if (!presentationDemoDoctors.some(doctor => doctor.id === doctorId)) return;
+    $('createPresentationDemo').disabled = true;
+    try {
+        currentIntent = await A.apiFetch('/consultations/demo', {
+            method: 'POST',
+            body: JSON.stringify({ doctorId })
+        });
+        await paymentHistory();
+        await showAcademicDemoChallenge(currentIntent);
+    } catch (e) {
+        $('message').textContent = e.message;
+    } finally {
+        updatePresentationDemoButton();
+    }
+}
+$('createPresentationDemo').onclick = () => startPresentationDemo();
 date.onchange = loadSlots;
 $('slots').onclick = event => {
     const button = event.target.closest('[data-time]');
     if (!button || button.disabled) return;
     selectedTime = button.dataset.time;
     $('chosen').textContent = 'Selected: ' + date.value + ' at ' + selectedTime;
+    $('checkoutAppointment').textContent = date.value + ' at ' + selectedTime + ' (Bangladesh time)';
     $('submit').disabled = false;
+    $('payWithBkash').disabled = false;
 };
 
-$('book').onsubmit = async event => {
-    event.preventDefault();
+async function startPayment(methodOverride) {
     if (!doctorId || !selectedTime) return;
+    if (methodOverride) {
+        if (!date.reportValidity() || !$('reason').reportValidity()) return;
+    }
     $('submit').disabled = true;
+    $('payWithBkash').disabled = true;
     try {
         currentIntent = await A.apiFetch('/v7/payments', {
             method: 'POST',
@@ -128,7 +265,7 @@ $('book').onsubmit = async event => {
                 date: date.value,
                 startTime: selectedTime,
                 complaints: $('reason').value,
-                method: new FormData($('book')).get('wallet')
+                method: methodOverride || new FormData($('book')).get('wallet')
             })
         });
         await paymentHistory();
@@ -136,38 +273,86 @@ $('book').onsubmit = async event => {
             location.assign(currentIntent.checkoutURL);
             return;
         }
+        const doctor = doctors.find(item => item.id === currentIntent.doctorId);
+        const appointment = `${currentIntent.date} at ${currentIntent.startTime} (Bangladesh time)`;
+        const details = `${doctor?.full_name || 'Medicare doctor'} · ${appointment} · Consultation fee: ৳${currentIntent.amount}`;
+        const academicDemo = currentIntent.method === 'Demo bKash' && currentIntent.mode === 'demo';
+        $('demoPending').hidden = true;
+        if (academicDemo) {
+            await showAcademicDemoChallenge(currentIntent);
+            return;
+        }
         $('payTitle').textContent = currentIntent.method + ' local demo checkout';
-        $('payDetails').textContent = '৳' + currentIntent.amount + ' · ' + currentIntent.date + ' at ' + currentIntent.startTime;
+        $('payDetails').textContent = details;
+        $('paySuccess').textContent = 'Simulate Payment Success (Demo Only)';
         dialog.showModal();
     } catch (e) {
         $('message').textContent = e.message;
         await loadSlots();
     }
+}
+
+$('book').onsubmit = async event => {
+    event.preventDefault();
+    await startPayment();
+};
+$('payWithBkash').onclick = () => startPayment(demoMode ? 'Demo bKash' : 'bKash');
+$('verifyDemoCode').onclick = async () => {
+    if (!currentIntent) return;
+    const button = $('verifyDemoCode');
+    button.disabled = true;
+    try {
+        const result = await A.apiFetch(`/v7/payments/${encodeURIComponent(currentIntent.id)}/demo-verify`, {
+            method: 'POST',
+            body: JSON.stringify({ code: $('demoCodeInput').value.trim() })
+        });
+        demoReceiptPaymentId = currentIntent.id;
+        $('demoPaymentSuccess').hidden = false;
+        $('demoTransactionId').textContent = `Transaction ID: ${result.transactionId}`;
+        $('demoVerifyMessage').textContent = 'Demo code verified. The appointment is confirmed in Medicare.';
+        $('demoCodeInput').disabled = true;
+        $('printDemoReceipt').hidden = false;
+        currentIntent = null;
+        await Promise.all([sessions(), paymentHistory()]);
+    } catch (e) {
+        $('demoVerifyMessage').textContent = e.message;
+    } finally {
+        button.disabled = false;
+    }
+};
+$('printDemoReceipt').onclick = () => {
+    if (demoReceiptPaymentId) printReceipt(demoReceiptPaymentId).catch(error);
 };
 
 async function finishDemo(outcome) {
     if (!currentIntent) return;
-    for (const button of dialog.querySelectorAll('button')) button.disabled = true;
+    const buttons = [...dialog.querySelectorAll('button'), ...$('demoPending').querySelectorAll('button')];
+    for (const button of buttons) button.disabled = true;
     try {
+        const academicDemo = currentIntent.method === 'Demo bKash' && currentIntent.mode === 'demo';
         const result = await A.apiFetch('/v7/payments/' + encodeURIComponent(currentIntent.id), {
             method: 'POST',
             body: JSON.stringify({ outcome })
         });
         $('message').textContent = outcome === 'success'
-            ? 'Local demo payment successful. Reference: ' + result.transactionId
+            ? academicDemo
+                ? 'Simulated payment confirmed. This is not verified by bKash. Demo transaction ID: ' + result.transactionId
+                : 'Local demo payment successful. Reference: ' + result.transactionId
             : outcome === 'failure' ? 'Local demo payment failed.' : 'Local demo checkout cancelled.';
         if (outcome === 'success') $('reason').value = '';
     } catch (e) {
         $('message').textContent = e.message;
     } finally {
         currentIntent = null;
-        dialog.close();
-        for (const button of dialog.querySelectorAll('button')) button.disabled = false;
+        if (dialog.open) dialog.close();
+        $('demoPending').hidden = true;
+        for (const button of buttons) button.disabled = false;
         await Promise.allSettled([loadSlots(), sessions(), paymentHistory()]);
     }
 }
 
 $('paySuccess').onclick = () => finishDemo('success');
+$('cancelPendingPayment').onclick = () => finishDemo('cancel');
 $('payFail').onclick = () => finishDemo('failure');
 $('payCancel').onclick = () => finishDemo('cancel');
 dialog.addEventListener('cancel', event => {
@@ -178,7 +363,7 @@ $('payments').onclick = event => {
     const button = event.target.closest('[data-receipt]');
     if (button) printReceipt(button.dataset.receipt).catch(error);
 };
-$('sessions').onclick = async event => {
+async function consultationListClick(event) {
     const reschedule = event.target.closest('[data-reschedule]');
     if (reschedule) {
         const form = document.createElement('form');
@@ -210,16 +395,35 @@ $('sessions').onclick = async event => {
         await fill().catch(error);
         return;
     }
+    const prescription = event.target.closest('[data-prescription]');
+    if (prescription) {
+        location.href = '/workspace.html?mode=records';
+        return;
+    }
     const cancel = event.target.closest('[data-cancel]');
     if (!cancel || !confirm('Cancel appointment?')) return;
     try {
-        await A.apiFetch('/appointments/' + encodeURIComponent(cancel.dataset.cancel), {
-            method: 'PATCH',
-            body: JSON.stringify({ action: 'cancel' })
+        await A.apiFetch('/consultations/' + encodeURIComponent(cancel.dataset.cancel) + '/cancel', {
+            method: 'POST',
+            body: JSON.stringify({})
         });
         await Promise.all([sessions(), loadSlots(), paymentHistory()]);
     } catch (e) {
         error(e);
+    }
+}
+$('upcomingConsultations').onclick = consultationListClick;
+$('consultationHistory').onclick = consultationListClick;
+$('consultationReminder').onchange = async () => {
+    try {
+        const value = $('consultationReminder').value;
+        await A.apiFetch('/consultations/reminders', {
+            method: 'PUT',
+            body: JSON.stringify({ enabled: value !== 'off', reminderMinutes: value === 'off' ? 30 : Number(value) })
+        });
+        $('consultationReminderMessage').textContent = 'Consultation reminder preference saved.';
+    } catch (e) {
+        $('consultationReminderMessage').textContent = e.message;
     }
 };
 
@@ -227,6 +431,8 @@ async function initialize() {
     const [directory] = await Promise.all([
         A.apiFetch('/doctors'),
         loadPaymentOptions(),
+        loadPresentationDemoOptions(),
+        loadReminderPreference(),
         paymentHistory(),
         sessions()
     ]);
@@ -256,6 +462,8 @@ async function initialize() {
         $('fee').textContent = '৳' + doctors.find(doctor => doctor.id === doctorId).consultationFee;
         await loadSlots();
     }
+    updatePresentationDemoButton();
 }
 
 initialize().catch(error);
+window.addEventListener('beforeunload', () => clearInterval(countdownTimer));

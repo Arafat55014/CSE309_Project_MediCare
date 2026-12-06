@@ -24,6 +24,8 @@ The importer preserves the original state table and backup table. It inserts onl
 
 If the project already has the previous 9.1 schema installed, apply `migrations/002_daily_wellness_tracker.sql` after its base schema to add wellness, symptom, laboratory-report, reminder-preference, and clinical-context fields. The current complete `setup.sql` already includes these definitions; do not separately apply migration 002 after it.
 
+For an existing relational 9.1 database that has not yet been updated with virtual consultations, execute `migrations/003_virtual_consultation.sql` after the base schema (and after migration 002 when needed). It creates the consultation, event-history, and reminder-preference tables, adds the non-destructive `presentation_demo` flag to payment intents, enables RLS, and grants access only to `service_role`. Run `verify.sql` in the SQL Editor to confirm the new tables, indexes, and RLS state. A fresh project using the current `setup.sql` does not need migration 003.
+
 ## Local JSON source
 
 For an offline demonstration migration, use `--source=local`. The importer creates a timestamped copy beside the configured `DATA_FILE` before writing any database rows. `--dry-run` does not write to the database or create a backup.
@@ -45,6 +47,8 @@ The importer never drops, truncates, or modifies `medicare_state` or `medicare_s
 - Reminder times and adherence logs are children of medicine reminders.
 - Doctor slots are unique by doctor/date/time. Active appointments are unique by doctor/date/time.
 - Messages reference their appointment.
+- A consultation is unique per telemedicine appointment; its Jitsi room identifier is unique and room URLs are released only through authorized, time-checked API calls.
+- Consultation events retain schedule and status history; reminder preferences belong to the authenticated user.
 
 ```mermaid
 erDiagram
@@ -54,6 +58,9 @@ erDiagram
     PATIENTS ||--o{ APPOINTMENTS : books
     DOCTORS ||--o{ APPOINTMENTS : attends
     APPOINTMENTS ||--o| PRESCRIPTIONS : has
+    APPOINTMENTS ||--o| CONSULTATIONS : schedules
+    CONSULTATIONS ||--o{ CONSULTATION_EVENTS : records
+    USERS ||--o| CONSULTATION_REMINDER_PREFERENCES : configures
     PRESCRIPTIONS ||--o{ PRESCRIPTION_ITEMS : contains
     PRESCRIPTIONS ||--o{ PRESCRIPTION_TESTS : requests
     PATIENTS ||--o{ HEALTH_RECORDS : owns

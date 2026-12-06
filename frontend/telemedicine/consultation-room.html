@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Virtual consultation | Medicare</title>
+    <link rel="stylesheet" href="/css/medicare.css">
+    <link rel="stylesheet" href="/css/legacy-nav.css">
+    <style>
+        .consultation-grid{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:18px}
+        .meeting-frame{height:min(72vh,760px);min-height:440px;background:#10292e;border-radius:14px;overflow:hidden}
+        .meeting-frame iframe{width:100%;height:100%;border:0}
+        .waiting-card{border:1px solid #c9e6e0;border-radius:14px;padding:18px;background:#f4fbf9}
+        .countdown{font-size:1.15rem;font-weight:700;color:#087f78;font-variant-numeric:tabular-nums}
+        .warning{border-left:4px solid #d5a532;padding:12px;background:#fff9e8}
+        #meetingArea[hidden],#fallback[hidden],#doctorPanel[hidden]{display:none}
+        @media(max-width:850px){.consultation-grid{grid-template-columns:1fr}.meeting-frame{min-height:360px;height:65vh}}
+    </style>
+</head>
+<body>
+    <div class="shell">
+        <aside class="side" id="moduleNav"></aside>
+        <main class="main">
+            <header class="top"><strong>Medicare Virtual Consultation</strong></header>
+            <section class="hero">
+                <h1 id="pageTitle">Consultation waiting room</h1>
+                <p id="subtitle">Medicare waiting screen · not a Jitsi provider-level lobby.</p>
+            </section>
+            <p id="message" role="status" aria-live="polite"></p>
+            <div class="consultation-grid">
+                <section class="panel">
+                    <div class="waiting-card" id="waitingRoom">
+                        <h2 id="participants">Loading appointment…</h2>
+                        <p id="appointmentDetails"></p>
+                        <p id="consultationStatus"></p>
+                        <p id="countdown" class="countdown"></p>
+                        <p id="doctorPresence">Waiting for doctor status…</p>
+                        <p>Internet: <strong id="networkStatus">Checking…</strong></p>
+                        <p class="warning">Public Jitsi rooms are suitable only for fictional academic demonstrations. Medicare cannot enforce provider-level access or revoke a public room URL. Never share real health information or use real patient records in Jitsi.</p>
+                        <div class="actions">
+                            <button type="button" id="checkDevices">Check camera & microphone</button>
+                            <button type="button" id="join" disabled>Join Consultation</button>
+                            <a class="btn secondary" id="fallback" hidden target="_blank" rel="noopener noreferrer">Open external Jitsi fallback</a>
+                            <a class="btn secondary" id="back" href="/telemedicine/patient.html">Back to appointment</a>
+                        </div>
+                        <p id="deviceStatus" role="status"></p>
+                    </div>
+                    <section class="panel" id="meetingArea" hidden>
+                        <h2>Jitsi video consultation</h2>
+                        <p class="muted">Clinical records remain in Medicare and are not sent to the public meeting.</p>
+                        <div class="meeting-frame" id="jitsi"></div>
+                    </section>
+                </section>
+                <aside class="panel" id="doctorPanel" hidden>
+                    <h2>Doctor workspace</h2>
+                    <p id="patientDetails"></p>
+                    <p>Patient-authorized health details remain in the Medicare application, outside Jitsi.</p>
+                    <a class="btn secondary" id="healthRecords" target="_blank" rel="noopener">View authorized patient health records</a>
+                    <button type="button" id="prescription">Open digital prescription</button>
+                </aside>
+            </div>
+            <p class="muted">Academic prototype · fictional records only · no consultation is recorded by Medicare.</p>
+        </main>
+    </div>
+    <script src="/js/api.js"></script>
+    <script src="/js/module.js"></script>
+    <script src="/js/navigation.js"></script>
+    <script src="/js/legacy-nav.js"></script>
+    <script>
+        const user = CityCareAPI.getUser();
+        if (!user || !['patient', 'doctor'].includes(user.role)) {
+            location.replace('/portal.html');
+            throw new Error('Patient or doctor access is required.');
+        }
+        requireRole(user.role);
+        const consultationId = new URLSearchParams(location.search).get('id');
+        let current = null;
+        let jitsiApi = null;
+        let poller = null;
+        let countdownTimer = null;
+
+        function showError(text) {
+            $('message').textContent = text;
+        }
+
+        function dateInDhaka(value) {
+            return new Intl.DateTimeFormat('en-BD', {
+                timeZone: 'Asia/Dhaka', dateStyle: 'full', timeStyle: 'short'
+            }).format(new Date(value));
+        }
+
+        function updateCountdown() {
+            if (!current) return;
+            const start = Date.parse(current.scheduledAt);
+            const seconds = Math.floor((start - Date.now()) / 1000);
+            if (current.status === 'In Progress') {
+                $('countdown').textContent = 'Consultation in progress';
+                return;
+            }
+            if (seconds <= 0) {
+                $('countdown').textContent = current.canJoin
+                    ? 'Your consultation is ready to join.'
+                    : 'Scheduled start time reached.';
+                return;
+            }
+            const days = Math.floor(seconds / 86400);
+            const hours = Math.floor(seconds % 86400 / 3600);
+            const minutes = Math.floor(seconds % 3600 / 60);
+            const rest = seconds % 60;
+            $('countdown').textContent = `Your consultation starts in: ${String(days).padStart(2, '0')} Days : ${String(hours).padStart(2, '0')} Hours : ${String(minutes).padStart(2, '0')} Minutes : ${String(rest).padStart(2, '0')} Seconds`;
+        }
+
+        async function refresh() {
+            if (!consultationId) throw new Error('Consultation identifier is missing.');
+            current = await CityCareAPI.apiFetch(`/consultations/${encodeURIComponent(consultationId)}/status`);
+            $('participants').textContent = user.role === 'doctor'
+                ? `Consultation with ${current.patientName}`
+                : `Consultation with ${current.doctorName}`;
+            $('appointmentDetails').textContent = `Appointment ${current.appointmentId} · ${dateInDhaka(current.scheduledAt)} · ${current.durationMinutes} minutes · ${current.paymentStatus}`;
+            $('consultationStatus').textContent = `Consultation status: ${current.status} · Appointment status: ${current.appointmentStatus}`;
+            $('doctorPresence').textContent = current.doctorJoinedAt
+                ? 'Doctor connected to the Jitsi room.'
+                : 'Waiting for doctor. Medicare has not confirmed doctor presence yet.';
+            $('join').disabled = !current.canJoin;
+            $('join').textContent = current.canJoin ? 'Join Consultation' : 'Join available within the scheduled window';
+            $('back').href = user.role === 'doctor' ? '/consultations.html' : '/telemedicine/patient.html';
+            if (user.role === 'doctor') {
+                $('doctorPanel').hidden = false;
+                $('patientDetails').textContent = `${current.patientName} · Appointment ${current.appointmentId}`;
+                $('healthRecords').href = `/workspace.html?mode=care&visit=${encodeURIComponent(current.appointmentId)}`;
+                $('prescription').hidden = !['In Progress', 'Completed'].includes(current.status);
+            }
+            updateCountdown();
+            if (['Completed', 'Cancelled', 'Missed'].includes(current.status)) {
+                clearInterval(poller);
+                clearInterval(countdownTimer);
+            }
+        }
+
+        function loadJitsiApi(domain) {
+            return new Promise((resolve, reject) => {
+                if (window.JitsiMeetExternalAPI) return resolve();
+                const script = document.createElement('script');
+                script.src = `https://${domain}/external_api.js`;
+                script.onload = resolve;
+                script.onerror = () => reject(new Error('Jitsi could not be loaded. Check your internet connection or use the external meeting fallback.'));
+                document.head.append(script);
+            });
+        }
+
+        async function joinMeeting() {
+            $('join').disabled = true;
+            try {
+                const result = await CityCareAPI.apiFetch(`/consultations/${encodeURIComponent(consultationId)}/join`, {
+                    method: 'POST', body: JSON.stringify({})
+                });
+                $('fallback').href = result.meetingURL;
+                $('fallback').hidden = false;
+                $('meetingArea').hidden = false;
+                await loadJitsiApi(result.domain);
+                if (!window.JitsiMeetExternalAPI) throw new Error('Jitsi loaded without its meeting interface. Use the external fallback link.');
+                jitsiApi = new window.JitsiMeetExternalAPI(result.domain, {
+                    roomName: result.meetingRoomId,
+                    parentNode: $('jitsi'),
+                    width: '100%',
+                    height: '100%',
+                    userInfo: { displayName: user.role === 'doctor' ? 'Medicare Doctor' : 'Medicare Patient' },
+                    configOverwrite: { prejoinPageEnabled: true },
+                    interfaceConfigOverwrite: { APP_NAME: 'Medicare Academic Consultation' }
+                });
+                const frame = jitsiApi.getIFrame?.();
+                if (frame) {
+                    frame.setAttribute('allow', 'camera; microphone; display-capture; fullscreen');
+                    frame.setAttribute('allowfullscreen', '');
+                }
+                jitsiApi.addEventListener('videoConferenceJoined', async () => {
+                    showError('Connected to the Jitsi room. Medicare records remain separate from the meeting.');
+                    try {
+                        await CityCareAPI.apiFetch(`/consultations/${encodeURIComponent(consultationId)}/presence`, {
+                            method: 'POST', body: JSON.stringify({ event: 'joined' })
+                        });
+                        await refresh();
+                    } catch (error) {
+                        showError(error.message);
+                    }
+                });
+                jitsiApi.addEventListener('errorOccurred', () => {
+                    showError('Jitsi reported a meeting error. The host may require authentication; Medicare does not bypass Jitsi authentication. Try the external fallback if authorized.');
+                    $('fallback').hidden = false;
+                });
+                jitsiApi.addEventListener('readyToClose', () => {
+                    showError('You left the meeting. The doctor must complete the consultation explicitly in Medicare.');
+                });
+            } catch (error) {
+                showError(error.message);
+                $('join').disabled = !current?.canJoin;
+            }
+        }
+
+        $('join').onclick = () => joinMeeting();
+        $('checkDevices').onclick = async () => {
+            if (!navigator.mediaDevices?.getUserMedia) {
+                $('deviceStatus').textContent = 'Camera and microphone checks are unavailable in this browser.';
+                return;
+            }
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+                stream.getTracks().forEach(track => track.stop());
+                $('deviceStatus').textContent = 'Camera and microphone permissions are available for the Jitsi meeting.';
+            } catch (error) {
+                $('deviceStatus').textContent = error.name === 'NotAllowedError'
+                    ? 'Camera or microphone permission was denied. Allow device access in your browser settings before joining.'
+                    : `Unable to access camera or microphone: ${error.message}`;
+            }
+        };
+        $('prescription').onclick = () => {
+            sessionStorage.setItem('activeVisitId', current.appointmentId);
+            location.href = '/digital_prescription/prescription.html';
+        };
+        $('networkStatus').textContent = navigator.onLine ? 'Online' : 'Offline';
+        window.addEventListener('online', () => { $('networkStatus').textContent = 'Online'; });
+        window.addEventListener('offline', () => { $('networkStatus').textContent = 'Offline'; });
+        window.addEventListener('beforeunload', () => {
+            clearInterval(poller);
+            clearInterval(countdownTimer);
+            if (jitsiApi) jitsiApi.dispose();
+        });
+
+        refresh().then(() => {
+            poller = setInterval(() => refresh().catch(error => showError(error.message)), 20000);
+            countdownTimer = setInterval(updateCountdown, 1000);
+        }).catch(error => showError(error.message));
+    </script>
+</body>
+</html>

@@ -117,6 +117,56 @@ create unique index if not exists appointments_active_slot_uq
     on public.appointments (doctor_id, appointment_date, start_time)
     where status <> 'Cancelled' and appointment_date is not null and start_time is not null;
 
+create table if not exists public.consultations (
+    id text primary key,
+    appointment_id text not null unique references public.appointments(unique_id) on delete cascade,
+    patient_id text not null references public.users(id) on delete cascade,
+    doctor_id text not null references public.doctors(id) on delete restrict,
+    meeting_provider text not null default 'jitsi' check (meeting_provider = 'jitsi'),
+    meeting_room_id text not null unique,
+    meeting_url text not null,
+    scheduled_at timestamptz not null,
+    scheduled_end_at timestamptz not null,
+    duration_minutes smallint not null default 30 check (duration_minutes between 1 and 240),
+    consultation_status text not null default 'Scheduled'
+        check (consultation_status in ('Scheduled', 'Waiting', 'In Progress', 'Completed', 'Cancelled', 'Rescheduled', 'Missed')),
+    doctor_joined_at timestamptz,
+    patient_joined_at timestamptz,
+    started_at timestamptz,
+    ended_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    check (scheduled_end_at > scheduled_at),
+    check (ended_at is null or started_at is not null)
+);
+create index if not exists consultations_patient_schedule_idx
+    on public.consultations (patient_id, scheduled_at desc);
+create index if not exists consultations_doctor_schedule_idx
+    on public.consultations (doctor_id, scheduled_at desc);
+create index if not exists consultations_status_schedule_idx
+    on public.consultations (consultation_status, scheduled_at);
+
+create table if not exists public.consultation_events (
+    id text primary key,
+    consultation_id text not null references public.consultations(id) on delete cascade,
+    appointment_id text not null references public.appointments(unique_id) on delete cascade,
+    actor_id text references public.users(id) on delete set null,
+    event_type text not null
+        check (event_type in ('Scheduled', 'Waiting', 'Started', 'Completed', 'Cancelled', 'Rescheduled', 'Missed', 'Patient Joined', 'Doctor Joined')),
+    previous_scheduled_at timestamptz,
+    scheduled_at timestamptz,
+    created_at timestamptz not null default now()
+);
+create index if not exists consultation_events_appointment_idx
+    on public.consultation_events (appointment_id, created_at desc);
+
+create table if not exists public.consultation_reminder_preferences (
+    user_id text primary key references public.users(id) on delete cascade,
+    enabled boolean not null default true,
+    reminder_minutes smallint not null default 30 check (reminder_minutes between 5 and 1440),
+    updated_at timestamptz not null default now()
+);
+
 create table if not exists public.prescriptions (
     id text primary key,
     appointment_id text not null unique references public.appointments(unique_id) on delete cascade,
@@ -357,6 +407,7 @@ create table if not exists public.payment_intents (
     checkout_url text,
     provider_status text,
     failure_reason text,
+    presentation_demo boolean not null default false,
     created_at timestamptz not null default now(),
     expires_at timestamptz not null,
     paid_at timestamptz,
@@ -412,7 +463,8 @@ begin
         'prescriptions', 'prescription_items', 'prescription_tests', 'medicine_catalog',
         'investigation_catalog', 'health_records', 'health_record_shares',
         'daily_wellness_logs', 'symptom_logs', 'lab_reports', 'wellness_reminder_preferences',
-        'medicine_reminders', 'medicine_logs', 'doctor_slots', 'payment_intents',
+        'medicine_reminders', 'medicine_logs', 'doctor_slots', 'payment_intents', 'consultations',
+        'consultation_reminder_preferences',
         'notifications', 'doctor_catalogs'
     ] loop
         execute format('drop trigger if exists set_updated_at on public.%I', table_name);
@@ -432,7 +484,8 @@ declare
 begin
     foreach table_name in array array[
         'departments', 'users', 'patients', 'doctors', 'receptionists', 'sessions',
-        'appointments', 'prescriptions', 'prescription_items', 'prescription_tests',
+        'appointments', 'consultations', 'consultation_events', 'consultation_reminder_preferences',
+        'prescriptions', 'prescription_items', 'prescription_tests',
         'medicine_catalog', 'investigation_catalog', 'health_records',
         'health_record_shares', 'daily_wellness_logs', 'symptom_logs', 'lab_reports',
         'wellness_reminder_preferences', 'medicine_reminders', 'medicine_reminder_times',

@@ -103,20 +103,18 @@ with sync_playwright() as p:
     assert page.locator('.med-nav').count() == 1
     page.locator('.med-nav').get_by_text('Telemedicine', exact=True).click()
     page.wait_for_selector('#doctors .doctor-card')
-    visit = page.evaluate("""async()=>{const d=new Date();d.setDate(d.getDate()+8);const date=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');const slots=await CityCareAPI.apiFetch('/slots?doctorId=DOC-002&date='+date);const slot=slots.slots.find(item=>item.available);if(!slot)throw Error('No demo telemedicine slot available');return CityCareAPI.apiFetch('/v5/checkout',{method:'POST',body:JSON.stringify({doctorId:'DOC-002',date,startTime:slot.time,method:'Demo bKash',outcome:'success'})})}""")
+    visit = page.evaluate("""async()=>{const d=new Date();d.setDate(d.getDate()+8);const date=[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');const slots=await CityCareAPI.apiFetch('/slots?doctorId=DOC-002&date='+date);const slot=slots.slots.find(item=>item.available);if(!slot)throw Error('No demo telemedicine slot available');const intent=await CityCareAPI.apiFetch('/v7/payments',{method:'POST',body:JSON.stringify({doctorId:'DOC-002',date,startTime:slot.time,method:'Demo bKash'})});const challenge=await CityCareAPI.apiFetch('/v7/payments/'+encodeURIComponent(intent.id)+'/demo-code',{method:'POST',body:JSON.stringify({})});return CityCareAPI.apiFetch('/v7/payments/'+encodeURIComponent(intent.id)+'/demo-verify',{method:'POST',body:JSON.stringify({code:challenge.verificationCode})})}""")
     print('PASS wellness same-day update, labs, clinical measurements, trends/history/export, reminder and telemedicine', flush=True)
 
     login('doctor', 'rahman', '/digital_prescription/doctor_dashboard.html')
-    visit_row = page.locator('#rows tr').filter(has_text=visit['uniqueId'])
-    visit_row.get_by_role('button', name='Consult').click()
-    page.wait_for_url('**/digital_prescription/prescription.html')
-    page.wait_for_function("document.querySelector('#pName').textContent !== 'Loading...'")
-    assert page.locator('#pName').inner_text() != 'Patient unavailable'
-    dialogs = []
-    page.on('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
-    page.click('#saveDraft')
-    page.wait_for_function("document.querySelector('#saveDraft').disabled === false")
-    assert dialogs[-1] == 'Draft saved.'
+    page.goto(base + '/consultations.html')
+    page.locator('[data-filter=upcoming]').click()
+    visit_row = page.locator('.consultation-card').filter(has_text=visit['uniqueId'])
+    visit_row.wait_for()
+    assert visit_row.get_by_role('button', name='Start Consultation').is_disabled()
+    visit_row.get_by_role('link', name='Open Medicare waiting room').click()
+    page.wait_for_url('**/telemedicine/consultation-room.html?id=*')
+    page.wait_for_selector('#join[disabled]')
 
     page.goto(base + '/workspace.html?mode=care&visit=' + visit['uniqueId'])
     page.wait_for_selector('[data-shared-health]')

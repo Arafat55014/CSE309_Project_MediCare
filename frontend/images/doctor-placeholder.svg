@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="title">
+  <title id="title">Doctor profile illustration</title>
+  <rect width="160" height="160" rx="80" fill="#e2f4f0"/>
+  <circle cx="80" cy="58" r="29" fill="#f3c7a8"/>
+  <path d="M51 56c1-25 16-39 31-39 20 0 30 17 28 39-8-4-15-12-19-20-10 12-24 18-40 20Z" fill="#23484a"/>
+  <path d="M29 151c3-37 23-58 51-58s48 21 51 58" fill="#087f78"/>
+  <path d="M67 96v15c0 8 6 14 13 14s13-6 13-14V96" fill="#f3c7a8"/>
+  <path d="M71 106h18l-9 12Z" fill="#fff"/>
+  <path d="M80 118v33" stroke="#fff" stroke-width="4"/>
+  <circle cx="80" cy="126" r="3" fill="#b5ddcf"/>
+</svg>

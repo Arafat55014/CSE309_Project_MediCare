@@ -159,7 +159,10 @@ try:
         'startTime': '11:30',
         'method': 'Demo bKash'
     })
-    appointment = call('POST', '/v7/payments/' + intent['id'], token, {'outcome': 'success'})
+    challenge = call('POST', '/v7/payments/' + intent['id'] + '/demo-code', token, {})
+    appointment = call('POST', '/v7/payments/' + intent['id'] + '/demo-verify', token, {
+        'code': challenge['verificationCode']
+    })
     assert appointment['paymentStatus'] == 'Paid' and appointment['status'] == 'Confirmed'
     assert any(row['id'] == record['id'] and row['patient_id'] == session['user']['id']
                for row in remote_rows['health_records'])
