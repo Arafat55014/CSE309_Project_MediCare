@@ -1,13 +1,14 @@
 const http=require('node:http'), fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const {loadProjectEnv}=require('./env');
 const {createStorage}=require('./storage');
+const {handleHealthTrackerApi}=require('./health-tracker-api');
 loadProjectEnv();
 const root=path.resolve(__dirname,'../frontend'), file=path.resolve(process.env.DATA_FILE||path.join(__dirname,'data.json'));
 const storage=createStorage({env:process.env,localFile:file});
 let doctors=[['DOC-001','Dr. Sarah Ahmed','Medicine','sarah'],['DOC-002','Dr. Rahman','Cardiology','rahman'],['DOC-003','Dr. Hasan','Pediatrics','hasan'],['DOC-004','Dr. Nusrat Khan','Medicine','nusrat']].map(([id,full_name,department_name,username])=>({id,full_name,department_name,username,specialty:department_name,qualification:'MBBS',experience_years:5,consultationFee:department_name==='Cardiology'?800:500}));
 function hash(p,s=crypto.randomBytes(16).toString('hex')){return s+':'+crypto.scryptSync(p,s,64).toString('hex')}
 function account(username,role,fullName,extra={}){return {username,role,fullName,id:crypto.randomUUID(),password:hash('Demo123!'),...extra}}
-const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],health:{},reminders:{}};
+const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
 let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
 function persist(){const snapshot=JSON.parse(JSON.stringify(db));const write=saveQueue.then(()=>{if(saveFailure)throw saveFailure;return storage.save(snapshot)}).catch(error=>{saveFailure||=error;throw error});saveQueue=write.catch(()=>{});return write}
 async function flushPersistence(){await saveQueue;if(saveFailure)throw saveFailure}
@@ -16,7 +17,7 @@ const slots=['09:00','09:30','10:00','10:30','11:00','11:30','14:00','14:30','15
 function verifiedTelemedicinePayment(visit){return visit.consultationMode!=='telemedicine'||db.paymentIntents.some(intent=>intent.visitId===visit.uniqueId&&intent.status==='Paid'&&!!intent.transactionId&&intent.transactionId===visit.transactionId&&['demo','sandbox',undefined].includes(intent.mode)&&['demo-bkash','demo-nagad','bkash'].includes(intent.providerId));}
 async function initializeDatabase(){
  db=await storage.load(initialDb);
- db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.sessions ||= {};
+ db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.sessions ||= {};db.wellness ||= {};db.symptoms ||= {};db.labs ||= {};db.wellnessReminders ||= {};
  if(!db.demoSeedV3){const patient=db.users.find(u=>u.username==='patient');for(const d of doctors){for(const [i,name] of ['Demo Patient','Sample Patient A','Sample Patient B'].entries()){const id='DEMO-'+d.id+'-'+i;db.visits.push({uniqueId:id,name,patientAccount:i===0?'patient':'',doctorId:d.id,doctorName:d.full_name,department:d.department_name,date:day(i===2?0:1),startTime:slots[i],status:i===2?'Completed':i===0?'Confirmed':'Waiting',consultationMode:'telemedicine',room_code:'ROOM-'+id,complaints:'Fictional consultation example',paymentStatus:'Unpaid',...(i===2?{diagnosis:['Demo consultation completed'],prescriptionDate:day(),prescribedBy:d.full_name}: {})});}}if(patient)db.visits.push({uniqueId:'DEMO-RX',name:patient.fullName,patientAccount:'patient',doctorId:doctors[0].id,doctorName:doctors[0].full_name,date:day(-1),status:'Completed',prescribedBy:doctors[0].full_name,prescriptionDate:day(-1),diagnosis:['Fictional record'],prescribedMedicines:[{name:'Demo medicine (not a real medication)',dosage:'Example only'}]});db.demoSeedV3=true;}
  db.doctors ||= doctors;doctors=db.doctors;if(!db.users.some(x=>x.role==='admin'))db.users.push(account('admin','admin','Demo Administrator'));
  sessions=new Map(Object.entries(db.sessions));for(const [token,session] of sessions)if(!session||session.expires<=Date.now())sessions.delete(token);db.sessions=Object.fromEntries(sessions);
@@ -42,6 +43,7 @@ async function api(req,url){const p=url.pathname.slice(4), m=req.method,b=['POST
 if(p==='/auth/login'&&m==='POST'){const ident=String(b.identifier||b.username||'').toLowerCase();const key=req.socket.remoteAddress+'|'+ident;const a=attempts.get(key);if(a&&a.until>Date.now()&&a.count>=10)fail(429,'Too many attempts; try later');const u=db.users.find(x=>[x.username,x.email,x.phone].includes(ident)&&(!b.role||x.role===b.role));if(!u||!passwordMatches(b.password,u.password,hash)){attempts.set(key,{count:a&&a.until>Date.now()?a.count+1:1,until:Date.now()+60000});fail(401,'Invalid login')}attempts.delete(key);return login(u)}
 if(p==='/auth/signup'&&m==='POST'){if(typeof b.fullName!=='string'||!b.fullName.trim()||typeof b.email!=='string'||!/^\S+@\S+\.\S+$/.test(b.email)||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Name, email and password (8 characters) required');const email=String(b.email).toLowerCase();if(db.users.some(u=>u.email===email||u.username===email||(phoneKey(b.phone)&&phoneKey(u.phone)===phoneKey(b.phone))))fail(409,'Account exists');const u=account(email,'patient',String(b.fullName),{...profileFields(b,'patient'),email,phone:phoneKey(b.phone),mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)});db.users.push(u);persist();return login(u)}
 const token=(req.headers.authorization||'').replace(/^Bearer /,'');const session=sessions.get(token),u=session&&session.expires>Date.now()&&db.users.find(x=>x.id===session.id);if(!u)fail(401,'Please sign in');
+const healthTrackerResponse=handleHealthTrackerApi({path:p,method:m,body:b,url,user:u,state:db,fail,persist,enrich});if(healthTrackerResponse!==undefined)return healthTrackerResponse;
 
 if(p==='/v4/schedule'&&u.role==='doctor'){
  const date=m==='GET'?url.searchParams.get('date'):b.date;

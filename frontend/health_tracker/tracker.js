@@ -56,7 +56,7 @@ function updateBloodPressurePreview() {
 
 function clearForm() {
     editing = null;
-    form.reset();
+    HTMLFormElement.prototype.reset.call(form);
     form.elements.measured_at.value = localDateTime();
     $('save').textContent = 'Save measurements';
     updateBloodPressurePreview();
@@ -170,6 +170,10 @@ function drawChart(data) {
 }
 
 function drawHistory(data) {
+    if (typeof window.renderHealthHistory === 'function') {
+        window.renderHealthHistory(rows);
+        return;
+    }
     const query = $('historySearch').value.trim().toLowerCase();
     const visible = data.filter(record => {
         const searchable = [
@@ -202,6 +206,10 @@ function csvCell(value) {
 }
 
 function exportCsv() {
+    if (typeof window.exportHealthHistory === 'function') {
+        window.exportHealthHistory();
+        return;
+    }
     const data = period();
     const columns = ['measured_at', 'context', ...metrics.map(([key]) => key), 'notes'];
     const lines = [
@@ -224,6 +232,7 @@ function exportCsv() {
 
 async function load() {
     rows = await A.apiFetch('/health/records');
+    window.dispatchEvent(new CustomEvent('health-tracker:clinical-rows', { detail: rows }));
     draw();
 }
 
@@ -301,10 +310,10 @@ form.addEventListener('submit', async event => {
 $('history').addEventListener('click', async event => {
     const button = event.target.closest('button');
     if (!button) return;
-    const record = rows.find(item => String(item.id) === (button.dataset.edit || button.dataset.delete));
+    const record = rows.find(item => String(item.id) === (button.dataset.edit || button.dataset.delete || button.dataset.id));
     if (!record) return;
 
-    if (button.dataset.edit) {
+    if (button.dataset.edit || button.dataset.healthAction === 'edit-clinical') {
         editing = record.id;
         for (const element of form.elements) {
             if (element.name && element.name in record) element.value = record[element.name] ?? '';
@@ -318,7 +327,7 @@ $('history').addEventListener('click', async event => {
         return;
     }
 
-    if (!confirm('Delete this measurement record?')) return;
+    if (!confirm('Delete this measurement record? This cannot be undone.')) return;
     try {
         await A.apiFetch(`/health/records/${encodeURIComponent(record.id)}`, { method: 'DELETE' });
         if (String(editing) === String(record.id)) clearForm();

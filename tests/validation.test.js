@@ -7,6 +7,7 @@ const { validDate, validReminder } = require('../backend/validation');
 const { getPaymentAdapter, createBkashAdapter, createNagadAdapter } = require('../backend/payment-adapters');
 const { matchesBkashPayment, isVerifiedBkashPayment } = require('../backend/payment-verification');
 const { createStorage } = require('../backend/storage');
+const { handleHealthTrackerApi } = require('../backend/health-tracker-api');
 
 test('validDate accepts real calendar dates and leap days', () => {
     assert.equal(validDate('2024-02-29'), true);
@@ -188,8 +189,32 @@ test('Supabase storage persists domain entities in relational tables and round-t
         health: {
             'patient-1': [{
                 id: 'record-1', measured_at: '2026-12-06T09:00:00.000Z',
-                pulse_bpm: 72, context: 'Resting', notes: ''
+                pulse_bpm: 72, context: 'Resting', notes: '',
+                measurement_source: 'Home', heart_rate_context: 'Resting'
             }]
+        },
+        wellness: {
+            'patient-1': [{
+                id: 'wellness-1', logDate: '2026-12-06', sleepMinutes: 420, mood: 'Calm',
+                waterAmount: 5, waterUnit: 'glasses', createdAt: '2026-12-06T09:00:00.000Z',
+                updatedAt: '2026-12-06T09:00:00.000Z'
+            }]
+        },
+        symptoms: {
+            'patient-1': [{
+                id: 'symptom-1', wellnessLogId: 'wellness-1', symptomName: 'Headache',
+                severity: 'Mild', onsetDate: '2026-12-06', createdAt: '2026-12-06T09:00:00.000Z'
+            }]
+        },
+        labs: {
+            'patient-1': [{
+                id: 'lab-1', testName: 'HbA1c', resultValue: '5.4', resultUnit: '%',
+                testDate: '2026-12-06', referenceRange: 'As printed',
+                createdAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z'
+            }]
+        },
+        wellnessReminders: {
+            'patient-1': { enabled: true, reminderTime: '20:00', timezone: 'Asia/Dhaka' }
         },
         reminders: {},
         sharing: { 'patient-1': true },
@@ -227,6 +252,11 @@ test('Supabase storage persists domain entities in relational tables and round-t
     assert.equal(remoteRows.doctors.length, 1);
     assert.equal(remoteRows.appointments[0].unique_id, 'visit-1');
     assert.equal(remoteRows.health_records[0].pulse_bpm, 72);
+    assert.equal(remoteRows.health_records[0].measurement_source, 'Home');
+    assert.equal(remoteRows.daily_wellness_logs[0].sleep_minutes, 420);
+    assert.equal(remoteRows.symptom_logs[0].wellness_log_id, 'wellness-1');
+    assert.equal(remoteRows.lab_reports[0].test_name, 'HbA1c');
+    assert.equal(remoteRows.wellness_reminder_preferences[0].enabled, true);
     assert.equal(calls.every(call => !call.url.includes('medicare_state')), true);
     const write = calls.find(call => call.options.method === 'POST');
     assert.equal(write.options.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
@@ -236,6 +266,11 @@ test('Supabase storage persists domain entities in relational tables and round-t
     assert.equal(restored.users.find(user => user.id === 'patient-1').mrn, 'MRN-1');
     assert.equal(restored.visits[0].uniqueId, 'visit-1');
     assert.equal(restored.health['patient-1'][0].pulse_bpm, 72);
+    assert.equal(restored.health['patient-1'][0].measurement_source, 'Home');
+    assert.equal(restored.wellness['patient-1'][0].sleepMinutes, 420);
+    assert.equal(restored.symptoms['patient-1'][0].symptomName, 'Headache');
+    assert.equal(restored.labs['patient-1'][0].resultValue, '5.4');
+    assert.equal(restored.wellnessReminders['patient-1'].reminderTime, '20:00');
     assert.equal(restored.sharing['patient-1'], true);
     const writeCount = calls.filter(call => call.options.method === 'POST').length;
     await storage.merge(initial);
@@ -243,6 +278,117 @@ test('Supabase storage persists domain entities in relational tables and round-t
     const conflictingState = structuredClone(initial);
     conflictingState.users[0].fullName = 'Different name';
     assert.throws(() => storage.validateMerge(conflictingState), /already contains different data/);
+});
+
+test('wellness API upserts one daily check-in and keeps patient-owned records isolated', () => {
+    const date = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Dhaka', year: 'numeric', month: '2-digit', day: '2-digit'
+    }).formatToParts(new Date()).reduce((value, part) => {
+        if (part.type !== 'literal') value[part.type] = part.value;
+        return value;
+    }, {});
+    const today = `${date.year}-${date.month}-${date.day}`;
+    const yesterdayDate = new Date(`${today}T12:00:00Z`);
+    yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+    const yesterday = yesterdayDate.toISOString().slice(0, 10);
+    const patient = { id: 'patient-1', username: 'patient', role: 'patient' };
+    const otherPatient = { id: 'patient-2', username: 'other', role: 'patient' };
+    const doctor = { id: 'doctor-1', username: 'doctor', role: 'doctor', doctorId: 'DOC-1' };
+    const state = {
+        users: [patient, otherPatient],
+        visits: [{ uniqueId: 'visit-1', patientAccount: 'patient', doctorId: 'DOC-1', status: 'Completed' }],
+        health: {}, wellness: {}, symptoms: {}, labs: {}, wellnessReminders: {}, notices: {}, sharing: {}
+    };
+    const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+    const persist = () => {};
+    const call = (path, method, body, user = patient) => {
+        const url = new URL(`http://localhost/api${path}`);
+        return handleHealthTrackerApi({
+            path: url.pathname.slice(4), method, body, url,
+            user, state, fail, persist,
+            enrich: visit => visit
+        });
+    };
+
+    const first = call('/wellness', 'POST', { logDate: today, mood: 'Calm', patient_id: 'patient-2' });
+    const update = call('/wellness', 'POST', { logDate: today, mood: 'Happy', symptoms: [{
+        symptomName: 'Headache', severity: 'Mild', onsetDate: today
+    }] });
+    assert.equal(first.id, update.id);
+    assert.equal(update.updatedExisting, true);
+    assert.equal(state.wellness['patient-1'].length, 1);
+    assert.equal(state.wellness['patient-1'][0].mood, 'Happy');
+    assert.equal(state.wellness['patient-2'], undefined);
+    assert.equal(call('/wellness/today', 'GET', {}, otherPatient), null);
+    assert.throws(() => call('/wellness', 'POST', { logDate: '2099-01-01', mood: 'Happy' }), /not in the future/);
+    assert.throws(() => call('/wellness', 'POST', { logDate: yesterday }), /at least one wellness field/);
+
+    const older = call('/wellness', 'POST', { logDate: yesterday, energyLevel: 'Moderate' });
+    assert.throws(() => call(`/wellness/${encodeURIComponent(first.id)}`, 'PUT', {
+        logDate: yesterday, mood: 'Calm'
+    }), /already exists/);
+    assert.equal(call('/wellness?from=' + yesterday + '&to=' + today, 'GET', {}).length, 2);
+    assert.equal(call('/wellness/trends?from=' + today + '&to=' + today, 'GET', {}).wellness.length, 1);
+    assert.equal(call('/wellness/today?date=' + today, 'GET', {}).id, first.id);
+
+    const symptom = call('/health/symptoms', 'POST', {
+        symptomName: 'Other', otherSymptom: 'Demo symptom', severity: 'Moderate', onsetDate: today
+    });
+    assert.equal(call('/health/symptoms', 'GET', {}, otherPatient).length, 0);
+    assert.equal(call(`/health/symptoms?from=${today}&to=${today}`, 'GET', {}).length, 2);
+    assert.equal(call('/health/symptoms/' + symptom.id, 'PUT', {
+        symptomName: 'Other', otherSymptom: 'Updated demo symptom', severity: 'Mild'
+    }).otherSymptom, 'Updated demo symptom');
+    assert.throws(() => call('/health/symptoms', 'GET', {}, doctor), /Patient access required/);
+
+    const lab = call('/health/labs', 'POST', {
+        testName: 'Custom test', resultValue: 'Reported result', resultUnit: 'unit',
+        referenceRange: 'Printed on report', testDate: today, measurementSource: 'Demo lab',
+        notes: 'Private laboratory note'
+    });
+    assert.equal(call('/health/labs', 'GET', {}, otherPatient).length, 0);
+    assert.equal(call('/health/labs/' + lab.id, 'PUT', {
+        testName: 'Custom test', resultValue: 'Updated', testDate: today
+    }).resultValue, 'Updated');
+
+    const measurement = call('/health/records', 'POST', {
+        pulse_bpm: 72, measurement_source: 'Home', heart_rate_context: 'Resting',
+        measured_at: new Date().toISOString(), patient_id: 'patient-2', notes: 'Private measurement note'
+    });
+    assert.equal(state.health['patient-1'][0].measurement_source, 'Home');
+    assert.equal(call('/health/records', 'GET', {}, otherPatient).length, 0);
+    assert.throws(() => call('/health/records', 'POST', { measurement_source: 'Home' }), /at least one measurement/);
+    assert.equal(call('/health/records/' + measurement.id, 'PUT', {
+        pulse_bpm: 75, measured_at: new Date().toISOString()
+    }).pulse_bpm, 75);
+
+    state.sharing['patient-1'] = true;
+    const shared = call('/v4/visit/visit-1', 'GET', {}, doctor);
+    assert.equal(shared.wellness[0].mood, 'Happy');
+    assert.equal(shared.wellness[0].notes, undefined);
+    assert.equal(shared.symptoms.length, 2);
+    assert.equal(shared.symptoms[0].notes, undefined);
+    assert.equal(shared.labs[0].notes, undefined);
+    assert.equal(shared.health[0].notes, undefined);
+    assert.throws(() => call('/v4/visit/visit-1', 'GET', {}, { ...doctor, doctorId: 'DOC-OTHER' }), /Visit not found/);
+    state.sharing['patient-1'] = false;
+    assert.equal(call('/v4/visit/visit-1', 'GET', {}, doctor).wellness.length, 0);
+
+    const preferences = call('/wellness/reminder-preferences', 'PUT', {
+        enabled: true, reminderTime: '00:00', timezone: 'Asia/Dhaka'
+    }, otherPatient);
+    assert.equal(preferences.enabled, true);
+    call('/wellness/reminder-preferences', 'GET', {}, otherPatient);
+    call('/wellness/reminder-preferences', 'GET', {}, otherPatient);
+    const reminders = state.notices['patient-2'].filter(item => item.id.startsWith('wellness-checkin-'));
+    assert.equal(reminders.length, 1);
+
+    assert.equal(call('/health/symptoms/' + symptom.id, 'DELETE', {}).ok, true);
+    assert.equal(call('/health/labs/' + lab.id, 'DELETE', {}).ok, true);
+    assert.equal(call('/health/records/' + measurement.id, 'DELETE', {}).ok, true);
+    assert.equal(call('/wellness/' + older.id, 'DELETE', {}).ok, true);
+    assert.equal(call('/wellness/' + first.id, 'DELETE', {}).ok, true);
+    assert.equal(state.symptoms['patient-1'].find(item => item.wellnessLogId === null)?.symptomName, 'Headache');
 });
 
 test('Supabase storage initializes an empty state and fails closed without credentials', async () => {

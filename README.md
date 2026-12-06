@@ -38,7 +38,7 @@ The backend automatically loads the repository-root `.env` when started from eit
 Do not remove the existing `medicare_state` table. First back up your project, then execute these SQL files manually in this order:
 
 1. [`supabase/migrations/001_backup_legacy_state.sql`](supabase/migrations/001_backup_legacy_state.sql) to copy the legacy row to `medicare_state_backup` without changing `medicare_state`. Skip this step if the legacy table does not exist.
-2. [`supabase/setup.sql`](supabase/setup.sql) to create the complete relational schema. If PostgREST immediately reports a missing relation, wait briefly for the cache reload and restart the backend.
+2. [`supabase/setup.sql`](supabase/setup.sql) to create or complete the relational schema, including the Health Tracker tables. If PostgREST immediately reports a missing relation, wait briefly for the cache reload and restart the backend.
 
 Then preview and run the importer from the repository root:
 
@@ -49,18 +49,20 @@ npm run migrate:supabase -- --source=supabase
 
 To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project. After `setup.sql`, optionally run [`supabase/seed.sql`](supabase/seed.sql) to add fictional department names; it does not overwrite existing departments or create demo accounts.
 
+If a project already has the earlier 9.1 relational schema installed, apply [`supabase/migrations/002_daily_wellness_tracker.sql`](supabase/migrations/002_daily_wellness_tracker.sql) in the SQL Editor to add the Health Tracker tables and context columns. This incremental migration is not needed after running the current complete `setup.sql`.
+
 ### Demo accounts
 
 Existing demo accounts use `Demo123!`: patient, sarah, rahman, hasan, nusrat, receptionist, and admin. Select the matching role at login.
 
 ## Current application
 
-- **Patient:** Health Tracker, Medicine Reminder, Telemedicine, Prescriptions & History, Health Reports.
+- **Patient:** five-section Health Tracker (optional daily wellness, self-reported symptoms, clinical measurements, laboratory results, trends and history), Medicine Reminder, Telemedicine, Prescriptions & History, Health Reports.
 - **Doctor:** Patient Queue & Prescriptions, Consultation Appointments, Schedule & Slots.
 - **Receptionist:** Queue & Billing, Register Patient.
 - **Admin:** doctor and patient management, department management, financial reports, activity logs.
 
-Health records, reminders, appointments, prescriptions, payment intents, sessions, notifications, and doctor schedules use the existing backend API and relational persistence. bKash hosted checkout is enabled only with explicitly configured authorized sandbox credentials. Nagad remains demo-only; no wallet PINs or OTPs are collected.
+Health records, wellness check-ins, symptoms, lab results, reminders, appointments, prescriptions, payment intents, sessions, notifications, and doctor schedules use the backend API and relational persistence. Patient health sharing is opt-in and limited to doctors assigned to the patient's visits; private notes and lab attachment paths are not shared. The tracker does not upload lab files, provide guaranteed browser alarms, diagnose conditions, or recommend treatment. bKash hosted checkout is enabled only with explicitly configured authorized sandbox credentials. Nagad remains demo-only; no wallet PINs or OTPs are collected.
 
 The current backend is not horizontally scalable, and multi-record operations are not yet wrapped in database RPC transactions. This is an academic demo, not production clinical software.
 

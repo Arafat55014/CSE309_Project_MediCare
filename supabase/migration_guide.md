@@ -22,6 +22,8 @@ The backend uses service-role PostgREST requests and applies authorization in th
 
 The importer preserves the original state table and backup table. It inserts only missing records, rejects conflicting IDs, is safe to repeat after an interrupted run, and verifies that imported rows can be read back. Database foreign keys and unique constraints reject invalid relationships and duplicate appointment slots. Keep both legacy tables until you have manually checked application data and record totals.
 
+If the project already has the previous 9.1 schema installed, apply `migrations/002_daily_wellness_tracker.sql` after its base schema to add wellness, symptom, laboratory-report, reminder-preference, and clinical-context fields. The current complete `setup.sql` already includes these definitions; do not separately apply migration 002 after it.
+
 ## Local JSON source
 
 For an offline demonstration migration, use `--source=local`. The importer creates a timestamped copy beside the configured `DATA_FILE` before writing any database rows. `--dry-run` does not write to the database or create a backup.

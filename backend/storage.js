@@ -11,6 +11,10 @@ const TABLES = [
     { name: 'prescription_items', key: 'id' },
     { name: 'prescription_tests', key: 'id' },
     { name: 'health_records', key: 'id' },
+    { name: 'daily_wellness_logs', key: 'id' },
+    { name: 'symptom_logs', key: 'id' },
+    { name: 'lab_reports', key: 'id' },
+    { name: 'wellness_reminder_preferences', key: 'patient_id' },
     { name: 'health_record_shares', key: 'patient_id' },
     { name: 'medicine_reminders', key: 'id' },
     { name: 'medicine_reminder_times', key: 'id' },
@@ -32,7 +36,8 @@ const timestampKeys = new Set(['created_at', 'paid_at', 'expires_at', 'measured_
 const numericKeys = new Set([
     'amount', 'consultation_fee', 'age', 'experience_years', 'remaining_stock',
     'source_index', 'item_index', 'systolic_bp', 'diastolic_bp', 'pulse_bpm',
-    'glucose_mgdl', 'spo2_pct', 'temperature_c', 'height_cm', 'weight_kg'
+    'glucose_mgdl', 'spo2_pct', 'temperature_c', 'height_cm', 'weight_kg',
+    'sleep_minutes', 'water_amount', 'activity_minutes'
 ]);
 const ignoredMigrationKeys = new Set(['created_at', 'updated_at']);
 
@@ -202,12 +207,74 @@ function toRows(state) {
             bp_arm: record.bp_arm || null,
             bp_position: record.bp_position || null,
             bp_device: record.bp_device || null,
+            measurement_source: record.measurement_source || null,
+            glucose_context: record.glucose_context || null,
+            heart_rate_context: record.heart_rate_context || null,
+            temperature_site: record.temperature_site || null,
             context: record.context || null,
             notes: record.notes || null,
             created_at: record.createdAt || new Date(0).toISOString(),
             updated_at: record.updatedAt || new Date(0).toISOString()
         }))
     );
+    rows.daily_wellness_logs = Object.entries(state.wellness || {}).flatMap(([patientId, logs]) =>
+        (logs || []).map(log => ({
+            id: String(log.id),
+            patient_id: patientId,
+            log_date: log.logDate,
+            sleep_minutes: log.sleepMinutes ?? null,
+            sleep_quality: log.sleepQuality || null,
+            water_amount: log.waterAmount ?? null,
+            water_unit: log.waterUnit || null,
+            activity_type: log.activityType || null,
+            activity_minutes: log.activityMinutes ?? null,
+            mood: log.mood || null,
+            energy_level: log.energyLevel || null,
+            stress_level: log.stressLevel || null,
+            appetite: log.appetite || null,
+            general_health: log.generalHealth || null,
+            notes: log.notes || null,
+            created_at: log.createdAt || new Date(0).toISOString(),
+            updated_at: log.updatedAt || new Date(0).toISOString()
+        }))
+    );
+    rows.symptom_logs = Object.entries(state.symptoms || {}).flatMap(([patientId, symptoms]) =>
+        (symptoms || []).map(symptom => ({
+            id: String(symptom.id),
+            patient_id: patientId,
+            wellness_log_id: symptom.wellnessLogId || null,
+            symptom_name: symptom.symptomName,
+            other_symptom: symptom.otherSymptom || null,
+            severity: symptom.severity || null,
+            onset_date: symptom.onsetDate || null,
+            notes: symptom.notes || null,
+            created_at: symptom.createdAt || new Date(0).toISOString()
+        }))
+    );
+    rows.lab_reports = Object.entries(state.labs || {}).flatMap(([patientId, reports]) =>
+        (reports || []).map(report => ({
+            id: String(report.id),
+            patient_id: patientId,
+            test_name: report.testName,
+            result_value: report.resultValue,
+            result_unit: report.resultUnit || null,
+            reported_reference_range: report.referenceRange || null,
+            test_date: report.testDate,
+            measurement_source: report.measurementSource || null,
+            notes: report.notes || null,
+            attachment_path: report.attachmentPath || null,
+            created_at: report.createdAt || new Date(0).toISOString(),
+            updated_at: report.updatedAt || new Date(0).toISOString()
+        }))
+    );
+    rows.wellness_reminder_preferences = Object.entries(state.wellnessReminders || {}).map(([patientId, preference]) => ({
+        patient_id: patientId,
+        enabled: Boolean(preference.enabled),
+        reminder_time: preference.reminderTime || '20:00',
+        timezone: preference.timezone || 'UTC',
+        last_notified_date: preference.lastNotifiedDate || null,
+        updated_at: preference.updatedAt || new Date(0).toISOString()
+    }));
     rows.health_record_shares = Object.entries(state.sharing || {}).map(([patientId, enabled]) => ({
         patient_id: patientId,
         enabled: Boolean(enabled),
@@ -331,6 +398,10 @@ function fromRows(rows, initialState) {
         sessions: {},
         visits: [],
         health: {},
+        wellness: {},
+        symptoms: {},
+        labs: {},
+        wellnessReminders: {},
         reminders: {},
         schedules: {},
         sharing: {},
@@ -455,9 +526,69 @@ function fromRows(rows, initialState) {
             bp_arm: row.bp_arm || 'Not specified',
             bp_position: row.bp_position || 'Not specified',
             bp_device: row.bp_device || 'Not specified',
+            measurement_source: row.measurement_source || 'Not specified',
+            glucose_context: row.glucose_context || 'Not specified',
+            heart_rate_context: row.heart_rate_context || 'Not specified',
+            temperature_site: row.temperature_site || 'Not specified',
             context: row.context || 'Not specified',
             notes: row.notes || ''
         });
+    }
+    for (const row of rows.daily_wellness_logs) {
+        (state.wellness[row.patient_id] ||= []).push({
+            id: row.id,
+            logDate: row.log_date,
+            sleepMinutes: row.sleep_minutes,
+            sleepQuality: row.sleep_quality || '',
+            waterAmount: row.water_amount === null ? null : Number(row.water_amount),
+            waterUnit: row.water_unit || '',
+            activityType: row.activity_type || '',
+            activityMinutes: row.activity_minutes,
+            mood: row.mood || '',
+            energyLevel: row.energy_level || '',
+            stressLevel: row.stress_level || '',
+            appetite: row.appetite || '',
+            generalHealth: row.general_health || '',
+            notes: row.notes || '',
+            createdAt: row.created_at,
+            updatedAt: row.updated_at
+        });
+    }
+    for (const row of rows.symptom_logs) {
+        (state.symptoms[row.patient_id] ||= []).push({
+            id: row.id,
+            wellnessLogId: row.wellness_log_id || null,
+            symptomName: row.symptom_name,
+            otherSymptom: row.other_symptom || '',
+            severity: row.severity || '',
+            onsetDate: row.onset_date || '',
+            notes: row.notes || '',
+            createdAt: row.created_at
+        });
+    }
+    for (const row of rows.lab_reports) {
+        (state.labs[row.patient_id] ||= []).push({
+            id: row.id,
+            testName: row.test_name,
+            resultValue: row.result_value,
+            resultUnit: row.result_unit || '',
+            referenceRange: row.reported_reference_range || '',
+            testDate: row.test_date,
+            measurementSource: row.measurement_source || '',
+            notes: row.notes || '',
+            attachmentPath: row.attachment_path || '',
+            createdAt: row.created_at,
+            updatedAt: row.updated_at
+        });
+    }
+    for (const row of rows.wellness_reminder_preferences) {
+        state.wellnessReminders[row.patient_id] = {
+            enabled: row.enabled,
+            reminderTime: firstTime(row.reminder_time),
+            timezone: row.timezone,
+            lastNotifiedDate: row.last_notified_date || '',
+            updatedAt: row.updated_at
+        };
     }
     for (const row of rows.health_record_shares) state.sharing[row.patient_id] = row.enabled;
 

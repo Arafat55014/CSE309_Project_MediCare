@@ -188,6 +188,10 @@ create table if not exists public.health_records (
     bp_arm text check (bp_arm in ('Left', 'Right', 'Not specified')),
     bp_position text check (bp_position in ('Seated', 'Standing', 'Lying', 'Not specified')),
     bp_device text check (bp_device in ('Upper-arm cuff', 'Wrist cuff', 'Manual cuff', 'Not specified')),
+    measurement_source text check (measurement_source in ('Home', 'Hospital', 'Diagnostic Center', 'Wearable Device', 'Not specified')),
+    glucose_context text check (glucose_context in ('Fasting', 'Before meal', 'After meal', 'Random', 'Bedtime', 'Not specified')),
+    heart_rate_context text check (heart_rate_context in ('Resting', 'After physical activity', 'Not specified')),
+    temperature_site text check (temperature_site in ('Oral', 'Forehead', 'Underarm', 'Ear', 'Not specified')),
     context text,
     notes text,
     created_at timestamptz not null default now(),
@@ -197,6 +201,76 @@ create table if not exists public.health_records (
     check (num_nonnulls(systolic_bp, diastolic_bp, pulse_bpm, glucose_mgdl, spo2_pct, temperature_c, height_cm, weight_kg) > 0)
 );
 create index if not exists health_records_patient_measured_idx on public.health_records (patient_id, measured_at desc);
+
+create table if not exists public.daily_wellness_logs (
+    id text primary key,
+    patient_id text not null references public.users(id) on delete cascade,
+    log_date date not null,
+    sleep_minutes smallint check (sleep_minutes between 0 and 1440),
+    sleep_quality text check (sleep_quality in ('Poor', 'Fair', 'Good', 'Very Good')),
+    water_amount numeric(10, 2) check (water_amount >= 0),
+    water_unit text check (water_unit in ('glasses', 'litres')),
+    activity_type text check (activity_type in ('Walking', 'Cycling', 'Exercise', 'Rest', 'Other')),
+    activity_minutes smallint check (activity_minutes between 0 and 1440),
+    mood text check (mood in ('Happy', 'Calm', 'Neutral', 'Sad', 'Stressed')),
+    energy_level text check (energy_level in ('Low', 'Moderate', 'High')),
+    stress_level text check (stress_level in ('Low', 'Moderate', 'High')),
+    appetite text check (appetite in ('Reduced', 'Usual', 'Increased')),
+    general_health text check (general_health in ('Feeling well', 'Mild discomfort', 'Unwell')),
+    notes text check (length(notes) <= 2000),
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now(),
+    unique (patient_id, log_date),
+    check ((water_amount is null) = (water_unit is null))
+);
+create index if not exists daily_wellness_patient_date_idx
+    on public.daily_wellness_logs (patient_id, log_date desc);
+
+create table if not exists public.symptom_logs (
+    id text primary key,
+    patient_id text not null references public.users(id) on delete cascade,
+    wellness_log_id text references public.daily_wellness_logs(id) on delete set null,
+    symptom_name text not null check (symptom_name in (
+        'Headache', 'Fever', 'Cough', 'Sore throat', 'Fatigue', 'Dizziness',
+        'Nausea', 'Body ache', 'Stomach discomfort', 'Runny nose', 'Other', 'No symptoms'
+    )),
+    other_symptom text check (length(other_symptom) <= 120),
+    severity text check (severity in ('Mild', 'Moderate', 'Severe')),
+    onset_date date,
+    notes text check (length(notes) <= 1000),
+    created_at timestamptz not null default now()
+);
+create index if not exists symptom_logs_patient_created_idx
+    on public.symptom_logs (patient_id, created_at desc);
+create index if not exists symptom_logs_wellness_idx
+    on public.symptom_logs (wellness_log_id);
+
+create table if not exists public.lab_reports (
+    id text primary key,
+    patient_id text not null references public.users(id) on delete cascade,
+    test_name text not null check (length(trim(test_name)) between 1 and 120),
+    result_value text not null check (length(trim(result_value)) between 1 and 120),
+    result_unit text check (length(result_unit) <= 40),
+    reported_reference_range text check (length(reported_reference_range) <= 160),
+    test_date date not null,
+    measurement_source text check (length(measurement_source) <= 160),
+    notes text check (length(notes) <= 1500),
+    attachment_path text,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+create index if not exists lab_reports_patient_date_idx
+    on public.lab_reports (patient_id, test_date desc);
+
+create table if not exists public.wellness_reminder_preferences (
+    patient_id text primary key references public.users(id) on delete cascade,
+    enabled boolean not null default false,
+    reminder_time time not null default '20:00',
+    timezone text not null default 'UTC' check (length(timezone) between 1 and 80),
+    last_notified_date date,
+    updated_at timestamptz not null default now(),
+    check (reminder_time >= time '00:00' and reminder_time < time '24:00')
+);
 
 create table if not exists public.health_record_shares (
     patient_id text primary key references public.users(id) on delete cascade,
@@ -337,6 +411,7 @@ begin
         'departments', 'users', 'patients', 'doctors', 'receptionists', 'appointments',
         'prescriptions', 'prescription_items', 'prescription_tests', 'medicine_catalog',
         'investigation_catalog', 'health_records', 'health_record_shares',
+        'daily_wellness_logs', 'symptom_logs', 'lab_reports', 'wellness_reminder_preferences',
         'medicine_reminders', 'medicine_logs', 'doctor_slots', 'payment_intents',
         'notifications', 'doctor_catalogs'
     ] loop
@@ -359,7 +434,8 @@ begin
         'departments', 'users', 'patients', 'doctors', 'receptionists', 'sessions',
         'appointments', 'prescriptions', 'prescription_items', 'prescription_tests',
         'medicine_catalog', 'investigation_catalog', 'health_records',
-        'health_record_shares', 'medicine_reminders', 'medicine_reminder_times',
+        'health_record_shares', 'daily_wellness_logs', 'symptom_logs', 'lab_reports',
+        'wellness_reminder_preferences', 'medicine_reminders', 'medicine_reminder_times',
         'medicine_logs', 'doctor_slots', 'payment_intents', 'notifications',
         'doctor_catalogs', 'consultation_messages'
     ] loop

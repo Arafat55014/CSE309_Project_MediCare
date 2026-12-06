@@ -7,6 +7,9 @@
 - Added an idempotent legacy-state importer with dry-run mode, conflict detection, local backups, and verification.
 - Added Supabase environment template and migration / relationship documentation.
 - Updated the Supabase persistence smoke tests to validate relational records and persistence after restart.
+- Added the five-section Health Tracker with optional wellness check-ins, symptom logs, laboratory results, trends, searchable history, and patient-owned CRUD APIs.
+- Added an additive Supabase migration for tracker data, opt-in shared summaries for assigned doctors, and in-app reminder preferences.
+- Preserved clinical measurement entry and added API and browser regression coverage for ownership, same-day updates, sharing, and tracker history.
 
 ## 9.0.0
 

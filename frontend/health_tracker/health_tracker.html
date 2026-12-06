@@ -1,1 +1,241 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Medicare | Health Tracker</title><link rel="stylesheet" href="/css/medicare.css"><link rel="stylesheet" href="/css/legacy-nav.css"><link rel="stylesheet" href="/health_tracker/tracker.css"></head><body><main class="main health-main"><header class="health-heading"><div><span class="eyebrow">PATIENT HEALTH RECORDS</span><h1>Health Tracker</h1><p class="muted">Record measured values and review your personal health history.</p></div><a class="btn secondary" href="/workspace.html?mode=reports">Health reports →</a></header><section class="panel" id="measurements"><div class="health-heading"><div><h2>Measurements</h2><p class="muted">Enter only the values you have measured. All measurement fields are optional.</p></div></div><form id="measure"><div class="health-fields"><label>Measurement date & time<input type="datetime-local" name="measured_at" required></label><label>Measurement context<select name="context"><option>Not specified</option><option>Routine check</option><option>Fasting</option><option>Before meal</option><option>After meal</option><option>Random</option><option>Bedtime</option></select></label></div><div class="bp-block"><div><h3>Blood pressure</h3><p class="muted">Enter both numbers from the same measurement.</p><div class="bp-input"><label>Systolic · upper<input name="systolic_bp" type="number" step="any" min="1" placeholder="—"></label><span>/</span><label>Diastolic · lower<input name="diastolic_bp" type="number" step="any" min="1" placeholder="—"></label></div><p class="field-reference">Adult resting reference: about 90/60 to 120/80 mmHg. Age and clinical context matter.</p></div><div class="bp-screen"><span>RECORDED BP</span><strong id="bpPreview">— / —</strong><small>mmHg</small></div><div class="health-fields bp-options"><label>Arm<select name="bp_arm"><option>Not specified</option><option>Left</option><option>Right</option></select></label><label>Position<select name="bp_position"><option>Not specified</option><option>Seated</option><option>Standing</option><option>Lying</option></select></label><label>Device<select name="bp_device"><option>Not specified</option><option>Upper-arm cuff</option><option>Wrist cuff</option><option>Manual cuff</option></select></label></div></div><h3 class="section-label">Other health measurements</h3><div class="health-fields" id="otherFields"></div><label>Measurement notes (optional)<textarea name="notes" maxlength="500" placeholder="Measurement circumstances or notes from your clinician"></textarea></label><div class="actions"><button type="submit" id="save">Save measurements</button><button type="button" class="secondary" id="clearFormButton">Clear form</button></div><p id="message" role="status"></p></form></section><section class="panel overview-panel"><div class="health-heading"><div><h2>Health overview</h2><p class="muted" id="rangeLabel"></p></div><div class="range" id="range"><button data-days="1">1 day</button><button data-days="7" class="selected">7 days</button><button data-days="30">30 days</button><button type="button" id="customRangeToggle" class="secondary">Custom range</button></div></div><div id="customRangeFields" class="health-fields" hidden><label>From<input type="date" id="customFrom"></label><label>To<input type="date" id="customTo"></label><button type="button" id="applyCustomRange">Apply range</button></div><div class="health-cards" id="summary"></div><div class="chart-head"><div><h3>Measurement trends</h3><p class="muted">Recorded measurements only · no estimated values</p></div><select id="metric" aria-label="Chart metric"></select></div><div id="chart" aria-live="polite"></div><div id="chartStats" class="trend-stats"></div><p class="reference-note">Charts show saved readings only. Reference information is for adult educational demonstrations, not personal targets or diagnosis.</p></section><section class="panel"><div class="health-heading"><div><h2>Measurement history</h2><p class="muted">Saved records in the selected date range.</p></div><div class="actions"><button id="exportCsv" class="secondary" type="button">Export CSV</button><button id="reload" class="secondary" type="button">Refresh</button></div></div><label for="historySearch">Search this date range</label><input id="historySearch" type="search" placeholder="Search measurements, context or notes"><div id="history"></div></section><details class="reference-note"><summary>Clinical reference sources and limitations</summary><p>Adult educational references: <a href="https://medlineplus.gov/ency/article/002341.htm">MedlinePlus vital signs</a>, <a href="https://medlineplus.gov/lab-tests/pulse-oximetry/">pulse oximetry</a>, <a href="https://www.niddk.nih.gov/health-information/diabetes/overview/tests-diagnosis">NIDDK glucose testing</a>. Values vary with age, measurement method, conditions and clinician guidance. This tool does not diagnose or recommend treatment.</p></details><p class="muted">Academic demonstration · fictional data only. Not a diagnostic tool.</p></main><script src="/js/api.js"></script><script src="/js/module.js"></script><script src="/js/navigation.js"></script><script src="/js/legacy-nav.js"></script><script src="/health_tracker/tracker.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Medicare | Health Tracker</title>
+    <link rel="stylesheet" href="/css/medicare.css">
+    <link rel="stylesheet" href="/css/legacy-nav.css">
+    <link rel="stylesheet" href="/health_tracker/tracker.css">
+</head>
+<body>
+<main class="main health-main">
+    <header class="health-heading">
+        <div>
+            <span class="eyebrow">PATIENT HEALTH RECORDS</span>
+            <h1>Health Tracker</h1>
+            <p class="muted">A personal record of everyday wellbeing and measurements you actually take.</p>
+        </div>
+        <a class="btn secondary" href="/workspace.html?mode=reports">Health reports →</a>
+    </header>
+
+    <nav class="health-tabs" role="tablist" aria-label="Health Tracker sections">
+        <button type="button" role="tab" id="tab-button-daily" aria-controls="tab-daily" aria-selected="true" data-health-tab="daily">☀️ Daily Wellness</button>
+        <button type="button" role="tab" id="tab-button-clinical" aria-controls="tab-clinical" aria-selected="false" data-health-tab="clinical">🩺 Clinical Measurements</button>
+        <button type="button" role="tab" id="tab-button-labs" aria-controls="tab-labs" aria-selected="false" data-health-tab="labs">🧪 Laboratory Reports</button>
+        <button type="button" role="tab" id="tab-button-trends" aria-controls="tab-trends" aria-selected="false" data-health-tab="trends">📈 Health Trends</button>
+        <button type="button" role="tab" id="tab-button-history" aria-controls="tab-history" aria-selected="false" data-health-tab="history">🗂️ Health History</button>
+    </nav>
+
+    <section class="health-tab-panel" id="tab-daily" role="tabpanel" aria-labelledby="tab-button-daily" data-health-panel="daily">
+        <section class="panel">
+            <div class="health-heading">
+                <div><h2>Your health overview</h2><p class="muted">Only information you have recorded is shown.</p></div>
+                <span class="wellness-status" id="todayStatus">Loading today’s check-in…</span>
+            </div>
+            <div class="health-cards" id="wellnessSummary" aria-live="polite"></div>
+        </section>
+
+        <section class="panel">
+            <div class="health-heading">
+                <div><h2>Daily wellness check-in</h2><p class="muted">Optional, quick and based on how you feel. No targets or health score.</p></div>
+                <span class="wellness-date-chip">🌿 One check-in per day</span>
+            </div>
+            <form id="wellnessForm">
+                <div class="health-fields">
+                    <label>Check-in date<input id="wellnessDate" name="logDate" type="date" required></label>
+                    <fieldset class="wellness-choice">
+                        <legend>Sleep duration <span class="muted">(optional)</span></legend>
+                        <div class="inline-inputs"><label>Hours<input name="sleepHours" type="number" min="0" max="24" step="1" inputmode="numeric" placeholder="0"></label><label>Minutes<input name="sleepMinutes" type="number" min="0" max="59" step="1" inputmode="numeric" placeholder="0"></label></div>
+                    </fieldset>
+                    <label>Sleep quality<select name="sleepQuality"><option value="">Not recorded</option><option>Poor</option><option>Fair</option><option>Good</option><option>Very Good</option></select></label>
+                    <fieldset class="wellness-choice">
+                        <legend>Water intake <span class="muted">(optional; no target)</span></legend>
+                        <div class="inline-inputs"><label>Amount<input name="waterAmount" type="number" min="0" max="10000" step="0.1" inputmode="decimal" placeholder="Not recorded"></label><label>Unit<select name="waterUnit"><option value="">Choose unit</option><option value="glasses">Glasses</option><option value="litres">Litres</option></select></label></div>
+                    </fieldset>
+                    <label>Physical activity<select name="activityType"><option value="">Not recorded</option><option>Walking</option><option>Cycling</option><option>Exercise</option><option>Rest</option><option>Other</option></select></label>
+                    <label>Activity duration <span class="muted">(optional minutes)</span><input name="activityMinutes" type="number" min="0" max="1440" step="1" inputmode="numeric" placeholder="Not recorded"></label>
+                    <label>Mood<select name="mood"><option value="">Not recorded</option><option>Happy</option><option>Calm</option><option>Neutral</option><option>Sad</option><option>Stressed</option></select></label>
+                    <label>Energy level<select name="energyLevel"><option value="">Not recorded</option><option>Low</option><option>Moderate</option><option>High</option></select></label>
+                    <label>Stress level<select name="stressLevel"><option value="">Not recorded</option><option>Low</option><option>Moderate</option><option>High</option></select></label>
+                    <label>Appetite<select name="appetite"><option value="">Not recorded</option><option>Reduced</option><option>Usual</option><option>Increased</option></select></label>
+                    <label>General health<select name="generalHealth"><option value="">Not recorded</option><option>Feeling well</option><option>Mild discomfort</option><option>Unwell</option></select></label>
+                </div>
+
+                <fieldset class="symptom-picker">
+                    <legend>Symptoms <span class="muted">(optional, self-reported)</span></legend>
+                    <p class="muted">This records what you report; it does not diagnose a condition or recommend medicine.</p>
+                    <div class="symptom-options" id="wellnessSymptoms">
+                        <label><input type="checkbox" name="symptomName" value="Headache"><span>🤕 Headache</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Fever"><span>🌡️ Fever</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Cough"><span>😷 Cough</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Sore throat"><span>🗣️ Sore throat</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Fatigue"><span>🔋 Fatigue</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Dizziness"><span>💫 Dizziness</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Nausea"><span>🫧 Nausea</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Body ache"><span>🧍 Body ache</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Stomach discomfort"><span>🌿 Stomach discomfort</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Runny nose"><span>🤧 Runny nose</span></label>
+                        <label><input type="checkbox" name="symptomName" value="Other"><span>＋ Other</span></label>
+                        <label><input type="checkbox" name="symptomName" value="No symptoms"><span>✓ No symptoms</span></label>
+                    </div>
+                    <div class="health-fields symptom-details">
+                        <label>Describe “Other”<input name="otherSymptom" maxlength="120" placeholder="Optional detail"></label>
+                        <label>Self-reported severity<select name="symptomSeverity"><option value="">Not recorded</option><option>Mild</option><option>Moderate</option><option>Severe</option></select></label>
+                        <label>Onset date<input name="symptomOnsetDate" type="date"></label>
+                        <label>Symptom details<textarea name="symptomNotes" maxlength="1000" rows="2" placeholder="Optional"></textarea></label>
+                    </div>
+                </fieldset>
+
+                <label class="notes-field">Additional notes <span class="muted">(optional)</span><textarea name="notes" maxlength="2000" rows="3" placeholder="Anything you would like to note about today"></textarea></label>
+                <div class="actions">
+                    <button type="submit" id="wellnessSaveButton">Save check-in</button>
+                    <button type="button" class="secondary" id="wellnessClearButton">Clear form</button>
+                </div>
+                <p id="wellnessMessage" role="status" aria-live="polite"></p>
+            </form>
+        </section>
+
+        <section class="panel">
+            <div class="health-heading"><div><h2>Gentle reminder</h2><p class="muted">Optional in-app reminder. You can skip any day without a penalty.</p></div></div>
+            <form id="wellnessReminderForm" class="reminder-settings">
+                <label class="toggle-label"><input type="checkbox" name="enabled"> Enable daily wellness check-in reminder</label>
+                <label>Reminder time<input type="time" name="reminderTime" value="20:00"></label>
+                <button type="submit">Save reminder preference</button>
+                <p id="reminderMessage" class="muted" role="status"></p>
+            </form>
+            <p class="reference-note">Reminders are added to Medicare’s in-app notifications when you open the tracker after your chosen time. Browser notifications require permission and the app to be open; they are not a guaranteed alarm.</p>
+        </section>
+
+        <section class="panel">
+            <h2>Sharing with your care team</h2>
+            <p class="muted">Only doctors assigned to your appointments can view the recent health summary when you enable sharing. Private notes and report attachments are not shown to doctors. You can revoke access at any time.</p>
+            <label class="toggle-label"><input type="checkbox" id="shareHealth"> Allow my assigned doctors to view recent shared health information</label>
+            <p id="sharingMessage" role="status"></p>
+        </section>
+    </section>
+
+    <section class="health-tab-panel" id="tab-clinical" role="tabpanel" aria-labelledby="tab-button-clinical" data-health-panel="clinical" hidden>
+        <section class="panel" id="measurements">
+            <div class="health-heading"><div><h2>Clinical measurements</h2><p class="muted">Enter only values you have actually measured. These are separate from daily wellness check-ins.</p></div></div>
+            <form id="measure">
+                <div class="health-fields">
+                    <label>Measurement date &amp; time<input type="datetime-local" name="measured_at" required></label>
+                    <label>Measurement source<select name="measurement_source"><option>Not specified</option><option>Home</option><option>Hospital</option><option>Diagnostic Center</option><option>Wearable Device</option></select></label>
+                </div>
+                <div class="bp-block">
+                    <div>
+                        <h3>Blood pressure</h3><p class="muted">Enter both numbers from the same reading.</p>
+                        <div class="bp-input">
+                            <label>Systolic · upper<input name="systolic_bp" type="number" step="any" min="1" placeholder="Not recorded"></label>
+                            <span>/</span>
+                            <label>Diastolic · lower<input name="diastolic_bp" type="number" step="any" min="1" placeholder="Not recorded"></label>
+                        </div>
+                        <p class="field-reference">Adult educational reference: about 90/60 to 120/80 mmHg. Age and clinical context matter.</p>
+                    </div>
+                    <div class="bp-screen"><span>RECORDED BP</span><strong id="bpPreview">— / —</strong><small>mmHg</small></div>
+                    <div class="health-fields bp-options">
+                        <label>Arm<select name="bp_arm"><option>Not specified</option><option>Left</option><option>Right</option></select></label>
+                        <label>Body position<select name="bp_position"><option>Not specified</option><option>Seated</option><option>Standing</option><option>Lying</option></select></label>
+                        <label>Measurement device<select name="bp_device"><option>Not specified</option><option>Upper-arm cuff</option><option>Wrist cuff</option><option>Manual cuff</option></select></label>
+                    </div>
+                </div>
+                <h3 class="section-label">Other measured values</h3>
+                <div class="health-fields clinical-contexts">
+                    <label>Blood glucose context<select name="glucose_context"><option>Not specified</option><option>Fasting</option><option>Before meal</option><option>After meal</option><option>Random</option><option>Bedtime</option></select></label>
+                    <label>Heart rate context<select name="heart_rate_context"><option>Not specified</option><option>Resting</option><option>After physical activity</option></select></label>
+                    <label>Temperature site<select name="temperature_site"><option>Not specified</option><option>Oral</option><option>Forehead</option><option>Underarm</option><option>Ear</option></select></label>
+                </div>
+                <div class="health-fields" id="otherFields"></div>
+                <label>Measurement notes (optional)<textarea name="notes" maxlength="500" rows="2" placeholder="Optional circumstances or clinician instructions"></textarea></label>
+                <div class="actions"><button type="submit" id="save">Save measurement</button><button type="button" class="secondary" id="clearFormButton">Clear form</button></div>
+                <p id="message" role="status" aria-live="polite"></p>
+            </form>
+        </section>
+    </section>
+
+    <section class="health-tab-panel" id="tab-labs" role="tabpanel" aria-labelledby="tab-button-labs" data-health-panel="labs" hidden>
+        <section class="panel">
+            <div class="health-heading"><div><h2>Laboratory reports</h2><p class="muted">Record the result and reference range exactly as printed by the laboratory. No result is required for daily tracking.</p></div></div>
+            <form id="labForm">
+                <div class="health-fields">
+                    <label>Test name<select name="testPreset" id="labTestPreset"><option value="">Choose a common test or enter a custom name</option><option>Complete Blood Count (CBC)</option><option>Hemoglobin</option><option>HbA1c</option><option>Fasting Blood Glucose</option><option>Total Cholesterol</option><option>HDL</option><option>LDL</option><option>Triglycerides</option><option>Creatinine</option><option>Other laboratory test</option></select></label>
+                    <label>Custom test name<input name="testName" id="labTestName" maxlength="120" placeholder="Enter a test name"></label>
+                    <label>Recorded result<input name="resultValue" maxlength="120" required placeholder="As shown on the report"></label>
+                    <label>Unit<input name="resultUnit" maxlength="40" placeholder="Unit printed on report"></label>
+                    <label>Reference range<input name="referenceRange" maxlength="160" placeholder="As printed on report"></label>
+                    <label>Test date<input name="testDate" type="date" required></label>
+                    <label>Hospital / diagnostic center<input name="measurementSource" maxlength="160" placeholder="Optional"></label>
+                </div>
+                <label>Notes (optional)<textarea name="notes" maxlength="1500" rows="2"></textarea></label>
+                <div class="actions"><button type="submit" id="labSaveButton">Save laboratory result</button><button type="button" class="secondary" id="labClearButton">Clear form</button></div>
+                <p id="labMessage" role="status" aria-live="polite"></p>
+            </form>
+        </section>
+        <section class="panel"><h2>Recent laboratory results</h2><div id="labHistory"></div></section>
+    </section>
+
+    <section class="health-tab-panel" id="tab-trends" role="tabpanel" aria-labelledby="tab-button-trends" data-health-panel="trends" hidden>
+        <section class="panel overview-panel">
+            <div class="health-heading">
+                <div><h2>Health trends</h2><p class="muted" id="rangeLabel"></p></div>
+                <div class="range" id="range">
+                    <button type="button" data-days="1">1 day</button><button type="button" data-days="7" class="selected" aria-pressed="true">7 days</button><button type="button" data-days="30">30 days</button><button type="button" id="customRangeToggle" class="secondary">Custom range</button>
+                </div>
+            </div>
+            <div id="customRangeFields" class="health-fields" hidden>
+                <label>From<input type="date" id="customFrom"></label><label>To<input type="date" id="customTo"></label><button type="button" id="applyCustomRange">Apply range</button>
+            </div>
+            <div class="health-cards" id="summary"></div>
+            <div class="chart-head"><div><h3>Clinical measurements</h3><p class="muted">Recorded values only · no estimated readings</p></div><select id="metric" aria-label="Clinical chart metric"></select></div>
+            <div id="chart" aria-live="polite"></div><div id="chartStats" class="trend-stats"></div>
+            <div class="chart-head wellness-chart-title"><div><h3>Daily wellness history</h3><p class="muted">Self-reported categories are not medical severity scores.</p></div></div>
+            <div id="wellnessCharts" class="wellness-chart-grid"></div>
+            <p class="reference-note">Charts show saved readings only. Missing data is left blank, not treated as zero. Adult reference information is educational and is not an individualized range or diagnosis.</p>
+        </section>
+    </section>
+
+    <section class="health-tab-panel" id="tab-history" role="tabpanel" aria-labelledby="tab-button-history" data-health-panel="history" hidden>
+        <section class="panel">
+            <div class="health-heading">
+                <div><h2>Health history</h2><p class="muted">Search, filter, edit, delete, export, or print records you entered.</p></div>
+                <div class="actions"><button type="button" class="secondary" id="exportCsv">Export CSV</button><button type="button" class="secondary" id="printHistory">Print / Save PDF</button><button type="button" class="secondary" id="reload">Refresh</button></div>
+            </div>
+            <div class="health-fields history-filters">
+                <label>Record type<select id="historyType"><option value="all">All record types</option><option value="wellness">Daily wellness</option><option value="clinical">Clinical measurements</option><option value="symptom">Symptoms</option><option value="lab">Laboratory reports</option></select></label>
+                <label>Search records<input id="historySearch" type="search" placeholder="Search dates, results, symptoms, context"></label>
+                <label>From<input type="date" id="historyFrom"></label>
+                <label>To<input type="date" id="historyTo"></label>
+            </div>
+            <div id="history" aria-live="polite"></div>
+            <div class="actions history-pager"><button type="button" class="secondary" id="historyMore" hidden>Load more records</button><span id="historyCount" class="muted"></span></div>
+        </section>
+    </section>
+
+    <dialog id="symptomDialog" class="health-dialog">
+        <form id="symptomEditForm" method="dialog">
+            <h2>Edit self-reported symptom</h2>
+            <label>Symptom<select name="symptomName"><option>Headache</option><option>Fever</option><option>Cough</option><option>Sore throat</option><option>Fatigue</option><option>Dizziness</option><option>Nausea</option><option>Body ache</option><option>Stomach discomfort</option><option>Runny nose</option><option>Other</option><option>No symptoms</option></select></label>
+            <label>Describe “Other”<input name="otherSymptom" maxlength="120"></label>
+            <label>Self-reported severity<select name="severity"><option value="">Not recorded</option><option>Mild</option><option>Moderate</option><option>Severe</option></select></label>
+            <label>Onset date<input name="onsetDate" type="date"></label>
+            <label>Details<textarea name="notes" maxlength="1000" rows="3"></textarea></label>
+            <p id="symptomEditMessage" role="status"></p>
+            <div class="actions"><button type="submit">Save changes</button><button type="button" class="secondary" id="closeSymptomDialog">Cancel</button></div>
+        </form>
+    </dialog>
+
+    <details class="reference-note">
+        <summary>Clinical reference sources and limitations</summary>
+        <p>Adult educational references: <a href="https://medlineplus.gov/ency/article/002341.htm">MedlinePlus vital signs</a>, <a href="https://medlineplus.gov/lab-tests/pulse-oximetry/">pulse oximetry</a>, <a href="https://www.niddk.nih.gov/health-information/diabetes/overview/tests-diagnosis">NIDDK glucose testing</a>. Ranges vary with age, measurement method, conditions and clinician guidance. This tool does not diagnose or recommend treatment.</p>
+    </details>
+    <p class="muted">Academic demonstration · fictional data only. Not a diagnostic or treatment tool.</p>
+</main>
+<script src="/js/api.js"></script>
+<script src="/js/module.js"></script>
+<script src="/js/navigation.js"></script>
+<script src="/js/legacy-nav.js"></script>
+<script src="/health_tracker/tracker.js"></script>
+<script src="/health_tracker/wellness.js"></script>
+</body>
+</html>
