@@ -5,8 +5,14 @@ const {handleHealthTrackerApi}=require('./health-tracker-api');
 const QRCode=require('qrcode');
 loadProjectEnv();
 const root=path.resolve(__dirname,'../frontend'), file=path.resolve(process.env.DATA_FILE||path.join(__dirname,'data.json'));
-const storage=createStorage({env:process.env,localFile:file});
-if(process.env.VERCEL==='1'&&process.env.NODE_ENV!=='test'&&process.env.DATABASE_PROVIDER==='local')throw new Error('Vercel requires DATABASE_PROVIDER=supabase; local JSON storage is not durable in serverless functions.');
+let storage=null,storageConfigurationError=null;
+const configuredStorageProvider=process.env.DATABASE_PROVIDER||(process.env.DATA_FILE?'local':'supabase');
+if(process.env.VERCEL==='1'&&process.env.NODE_ENV!=='test'&&configuredStorageProvider==='local'){
+ storageConfigurationError=new Error('Vercel requires DATABASE_PROVIDER=supabase; local JSON storage is not durable in serverless functions.');
+}else{
+ try{storage=createStorage({env:process.env,localFile:file});}
+ catch(error){storageConfigurationError=error;}
+}
 const host=String(process.env.HOST||'0.0.0.0').trim();
 const demoPaymentEnabled=process.env.DEMO_PAYMENT_ENABLED!=='false';
 const configuredQrSessionDuration=process.env.NODE_ENV==='test'?Number(process.env.QR_SESSION_TTL_MS||300000):300000;
@@ -17,6 +23,7 @@ function hash(p,s=crypto.randomBytes(16).toString('hex')){return s+':'+crypto.sc
 function account(username,role,fullName,extra={}){return {username,role,fullName,id:crypto.randomUUID(),password:hash('Demo123!'),...extra}}
 const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],consultations:[],consultationEvents:[],consultationReminderPreferences:{},paymentSessions:[],demoWallets:[],demoWalletTransactions:[],health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
 let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
+let initializationStatus='initializing',initializationStage='configure_storage',databaseStartupError=null;
 const demoPaymentChallenges=new Map();
 let qrPaymentQueue=Promise.resolve();
 const jitsiDomain=String(process.env.JITSI_DOMAIN||'meet.jit.si').trim().toLowerCase();
@@ -31,13 +38,18 @@ const day=(n=0)=>new Date(Date.now()+6*3600000+n*86400000).toISOString().slice(0
 const slots=['09:00','09:30','10:00','10:30','11:00','11:30','14:00','14:30','15:00','15:30','16:00'];
 function verifiedTelemedicinePayment(visit){return visit.consultationMode!=='telemedicine'||db.paymentIntents.some(intent=>intent.visitId===visit.uniqueId&&intent.status==='Paid'&&!!intent.transactionId&&intent.transactionId===visit.transactionId&&['demo','sandbox',undefined].includes(intent.mode)&&['demo-bkash','demo-nagad','bkash','demo-wallet'].includes(intent.providerId));}
 async function initializeDatabase(){
+ if(storageConfigurationError)throw storageConfigurationError;
+ if(!storage)throw new Error('Database storage is unavailable.');
+ initializationStage='read_database_state';
  db=await storage.load(initialDb);
+ initializationStage='hydrate_application_state';
  db.schedules ||= {};db.sharing ||= {};db.availability ||= {};db.notices ||= {};db.paymentIntents ||= [];db.paymentSessions ||= [];db.demoWallets ||= [];db.demoWalletTransactions ||= [];db.consultations ||= [];db.consultationEvents ||= [];db.consultationReminderPreferences ||= {};db.sessions ||= {};db.wellness ||= {};db.symptoms ||= {};db.labs ||= {};db.wellnessReminders ||= {};
  if(!db.demoSeedV3){const patient=db.users.find(u=>u.username==='patient');for(const d of doctors){for(const [i,name] of ['Demo Patient','Sample Patient A','Sample Patient B'].entries()){const id='DEMO-'+d.id+'-'+i;db.visits.push({uniqueId:id,name,patientAccount:i===0?'patient':'',doctorId:d.id,doctorName:d.full_name,department:d.department_name,date:day(i===2?0:1),startTime:slots[i],status:i===2?'Completed':i===0?'Confirmed':'Waiting',consultationMode:'telemedicine',room_code:'ROOM-'+id,complaints:'Fictional consultation example',paymentStatus:'Unpaid',...(i===2?{diagnosis:['Demo consultation completed'],prescriptionDate:day(),prescribedBy:d.full_name}: {})});}}if(patient)db.visits.push({uniqueId:'DEMO-RX',name:patient.fullName,patientAccount:'patient',doctorId:doctors[0].id,doctorName:doctors[0].full_name,date:day(-1),status:'Completed',prescribedBy:doctors[0].full_name,prescriptionDate:day(-1),diagnosis:['Fictional record'],prescribedMedicines:[{name:'Demo medicine (not a real medication)',dosage:'Example only'}]});db.demoSeedV3=true;}
  db.doctors ||= doctors;doctors=db.doctors;if(!db.users.some(x=>x.role==='admin'))db.users.push(account('admin','admin','Demo Administrator'));
  sessions=new Map(Object.entries(db.sessions));for(const [token,session] of sessions)if(!session||session.expires<=Date.now())sessions.delete(token);db.sessions=Object.fromEntries(sessions);
  for(const visit of db.visits)if(visit.consultationMode==='telemedicine'&&visit.status==='Confirmed'&&!verifiedTelemedicinePayment(visit))visit.status='Waiting';
  for(const visit of db.visits)if(visit.consultationMode==='telemedicine'&&['Confirmed','In-Consultation','Completed'].includes(visit.status)&&verifiedTelemedicinePayment(visit))ensureConsultationForVisit(visit);
+ initializationStage='persist_initialized_state';
  await persist();await flushPersistence();
 }
 const publicUser=({password,...u})=>({...u,patientId:u.role==='patient'?u.id:null});
@@ -939,6 +951,61 @@ if(/^\/health\/records(?:\/[^/]+)?$/.test(p)){const rows=db.health[u.id]||=([]);
 fail(404,'Endpoint not found')}
 async function apiWithPersistence(req,url){let result,error;try{result=await api(req,url)}catch(e){error=e}try{await flushPersistence()}catch(e){error=e}if(error)throw error;return result}
 const mime={'.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'};
+function startupDiagnostic(error){
+ const source=error?.databaseDiagnostic||{};
+ const categories=new Set(['configuration','network','timeout','schema','permissions','http','rpc','invalid_response','initialization']);
+ const diagnostic={
+  stage:initializationStage,
+  category:categories.has(source.category)?source.category:
+   error===storageConfigurationError?'configuration':'initialization'
+ };
+ if(typeof source.operation==='string'&&/^(GET|POST|PUT|PATCH|DELETE|RPC)$/.test(source.operation))diagnostic.operation=source.operation;
+ if(typeof source.table==='string'&&/^[a-z][a-z0-9_]*$/i.test(source.table))diagnostic.table=source.table;
+ if(Number.isInteger(source.httpStatus)&&source.httpStatus>=100&&source.httpStatus<=599)diagnostic.httpStatus=source.httpStatus;
+ if(typeof source.code==='string'&&/^[A-Z0-9_]+$/.test(source.code))diagnostic.code=source.code;
+ if(error===storageConfigurationError){
+  const message=String(error?.message||'');
+  diagnostic.reason=message.includes('requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY')
+   ?'missing_supabase_credentials'
+   :message.includes('SUPABASE_URL must')
+    ?'invalid_supabase_url'
+    :message.includes('DATABASE_PROVIDER must')
+     ?'invalid_database_provider'
+     :message.includes('requires DATABASE_PROVIDER=supabase')
+      ?'vercel_requires_supabase'
+      :'storage_configuration_error';
+ }
+ return diagnostic;
+}
+async function handleHealthz(req,res){
+ res.setHeader('Cache-Control','no-store');
+ res.setHeader('Content-Type','application/json; charset=utf-8');
+ if(req.method!=='GET'){
+  res.statusCode=405;
+  return res.end(JSON.stringify({status:'method_not_allowed'}));
+ }
+ let connectivity=storage?'unknown':'unavailable',probeError=null;
+ if(storage?.mode==='local')connectivity='local';
+ else if(storage){
+  try{await storage.healthCheck();connectivity='connected';}
+  catch(error){connectivity='failed';probeError=error;}
+ }
+ const diagnostic=databaseStartupError?startupDiagnostic(databaseStartupError):null;
+ const initialized=initializationStatus==='ready';
+ const healthy=initialized&&(connectivity==='connected'||connectivity==='local');
+ const schema=initialized?'ready':diagnostic?.category==='schema'?'incomplete':'unknown';
+ res.statusCode=healthy?200:503;
+ return res.end(JSON.stringify({
+  status:healthy?'ok':'degraded',
+  initialization:{status:initializationStatus,stage:initializationStage,...(diagnostic?{diagnostic}:{})},
+  database:{
+   provider:storage?.mode||'unconfigured',
+   connectivity,
+   schema,
+   ...(!storageConfigurationError&&probeError?{diagnostic:startupDiagnostic(probeError)}:{})
+  }
+ }));
+}
 if(process.env.VERCEL!=='1'){
  const consultationScheduler=setInterval(()=>{
   if(!db)return;
@@ -951,28 +1018,37 @@ if(process.env.VERCEL!=='1'){
  },30000);
  consultationScheduler.unref();
 }
-const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',`frame-src 'self' https://${jitsiDomain};`);res.setHeader('Permissions-Policy',`camera=(self "https://${jitsiDomain}"), microphone=(self "https://${jitsiDomain}"), display-capture=(self "https://${jitsiDomain}")`);try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/api/bkash/callback'){if(req.method!=='GET')fail(405,'Method not allowed');const result=await apiWithPersistence(req,url),target='/telemedicine/patient.html?paymentStatus='+encodeURIComponent(result.status)+'&paymentId='+encodeURIComponent(result.paymentId||'');res.writeHead(303,{'Location':target,'Cache-Control':'no-store'});return res.end()}if(url.pathname.startsWith('/api/')){const out=await apiWithPersistence(req,url);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(out))}const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile())fail(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});fs.createReadStream(target).pipe(res)}catch(e){res.writeHead(e.status||500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.status?e.message:'Server error',message:e.status?e.message:'Server error'}))}});
+const server=http.createServer(async(req,res)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('Content-Security-Policy',`frame-src 'self' https://${jitsiDomain};`);res.setHeader('Permissions-Policy',`camera=(self "https://${jitsiDomain}"), microphone=(self "https://${jitsiDomain}"), display-capture=(self "https://${jitsiDomain}")`);try{const url=new URL(req.url,'http://localhost');if(url.pathname==='/api/healthz')return await handleHealthz(req,res);if(url.pathname==='/api/bkash/callback'){if(req.method!=='GET')fail(405,'Method not allowed');const result=await apiWithPersistence(req,url),target='/telemedicine/patient.html?paymentStatus='+encodeURIComponent(result.status)+'&paymentId='+encodeURIComponent(result.paymentId||'');res.writeHead(303,{'Location':target,'Cache-Control':'no-store'});return res.end()}if(url.pathname.startsWith('/api/')){const out=await apiWithPersistence(req,url);res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});return res.end(JSON.stringify(out))}const target=path.resolve(root,'.'+decodeURIComponent(url.pathname==='/'?'/index.html':url.pathname));if(!target.startsWith(root+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile())fail(404,'Not found');res.writeHead(200,{'Content-Type':mime[path.extname(target)]||'application/octet-stream'});fs.createReadStream(target).pipe(res)}catch(e){res.writeHead(e.status||500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:e.status?e.message:'Server error',message:e.status?e.message:'Server error'}))}});
 const port=Number(process.env.PORT||8000);
 if(!Number.isInteger(port)||port<1||port>65535)throw new Error('PORT must be an integer between 1 and 65535.');
 if(!host||host.includes('/')||host.includes(' '))throw new Error('HOST must be a hostname or bind address.');
-let databaseStartupError=null;
-const databaseReady=initializeDatabase().catch(error=>{
+const databaseReady=initializeDatabase().then(()=>{
+ initializationStatus='ready';
+ initializationStage='ready';
+},error=>{
  databaseStartupError=error;
- console.error('Database startup failed:',error.message);
+ initializationStatus='failed';
+ const diagnostic=startupDiagnostic(error);
+ console.error(JSON.stringify({event:'medicare_database_startup_failed',...diagnostic}));
 });
 if(process.env.VERCEL==='1'){
  module.exports=async function vercelHandler(req,res){
+  let requestPath='';
+  try{requestPath=new URL(req.url||'/',`https://${req.headers.host||'localhost'}`).pathname;}
+  catch{}
+  if(requestPath==='/api/healthz')return server.emit('request',req,res);
   await databaseReady;
-  if(databaseStartupError){
+  if(initializationStatus!=='ready'){
    res.statusCode=503;
-   res.setHeader('Content-Type','application/json');
+   res.setHeader('Content-Type','application/json; charset=utf-8');
+   res.setHeader('Cache-Control','no-store');
    return res.end(JSON.stringify({error:'Database startup failed'}));
   }
-  server.emit('request',req,res);
+  return server.emit('request',req,res);
  };
 }else{
  databaseReady.then(()=>{
-  if(databaseStartupError){process.exitCode=1;return;}
+  if(initializationStatus!=='ready'){process.exitCode=1;return;}
   server.listen(port,host,()=>{
    console.log(`Medicare listening on http://${host}:${port}`);
    if(demoPaymentEnabled){

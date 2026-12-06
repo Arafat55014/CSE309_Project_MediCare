@@ -52,6 +52,23 @@ const numericKeys = new Set([
 ]);
 const ignoredMigrationKeys = new Set(['created_at', 'updated_at']);
 
+function diagnosticError(message, diagnostic) {
+    const error = new Error(message);
+    error.databaseDiagnostic = diagnostic;
+    return error;
+}
+
+function safePostgrestCode(value) {
+    return typeof value === 'string' && /^[A-Z0-9]+$/.test(value) ? value : undefined;
+}
+
+function safeNetworkCode(error) {
+    const code = error?.cause?.code || error?.code;
+    return typeof code === 'string' && /^(?:E[A-Z_]+|UND_ERR_[A-Z_]+)$/.test(code)
+        ? code
+        : undefined;
+}
+
 function sameValue(key, left, right) {
     if (left == null || right == null) return left == null && right == null;
     if (numericKeys.has(key)) return Number(left) === Number(right);
@@ -850,6 +867,10 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                 const current = await this.read();
                 return current || initialState;
             },
+            async healthCheck() {
+                await this.read();
+                return true;
+            },
             async save(state) {
                 fs.mkdirSync(path.dirname(localFile), { recursive: true });
                 fs.writeFileSync(localFile + '.tmp', JSON.stringify(state, null, 2));
@@ -904,25 +925,46 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                 ...(payload ? { body: JSON.stringify(payload) } : {}),
                 signal: AbortSignal.timeout(15000)
             });
-        } catch {
-            throw new Error(`Unable to reach Supabase PostgREST for table "${table}"; check the network and SUPABASE_URL.`);
+        } catch (cause) {
+            const code = safeNetworkCode(cause);
+            throw diagnosticError(
+                `Unable to reach Supabase PostgREST for table "${table}"; check the network and SUPABASE_URL.`,
+                {
+                    operation: method,
+                    table,
+                    category: cause?.name === 'TimeoutError' ? 'timeout' : 'network',
+                    ...(code ? { code } : {})
+                }
+            );
         }
         if (!response.ok) {
-            let code = '';
+            let code;
             try {
                 const body = await response.json();
-                if (typeof body?.code === 'string' && /^[A-Z0-9]+$/.test(body.code)) {
-                    code = `, ${body.code}`;
-                }
+                code = safePostgrestCode(body?.code);
             } catch {
                 // The HTTP status still provides a useful diagnostic when PostgREST returns no JSON.
             }
+            const category = response.status === 404 || code === 'PGRST204' || code === 'PGRST205'
+                ? 'schema'
+                : response.status === 401 || response.status === 403 || code === '42501'
+                    ? 'permissions'
+                    : 'http';
             const guidance = response.status === 404
                 ? ` Table "public.${table}" is missing or not yet in the PostgREST schema cache; apply supabase/setup.sql and allow the schema cache to reload.`
                 : response.status === 401 || response.status === 403
                     ? ' Verify the server-only SUPABASE_SERVICE_ROLE_KEY and service_role table/schema permissions.'
                     : ' Apply supabase/setup.sql and verify the project URL and service-role key.';
-            const error = new Error(`Supabase ${method} ${table} failed (HTTP ${response.status}${code}).${guidance}`);
+            const error = diagnosticError(
+                `Supabase ${method} ${table} failed (HTTP ${response.status}${code ? `, ${code}` : ''}).${guidance}`,
+                {
+                    operation: method,
+                    table,
+                    category,
+                    httpStatus: response.status,
+                    ...(code ? { code } : {})
+                }
+            );
             if (response.status === 409) error.status = 409;
             throw error;
         }
@@ -932,7 +974,10 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                 if (!Array.isArray(result)) throw new Error('Expected an array response.');
                 return result;
             } catch {
-                throw new Error(`Supabase returned an invalid response for table "${table}".`);
+                throw diagnosticError(
+                    `Supabase returned an invalid response for table "${table}".`,
+                    { operation: method, table, category: 'invalid_response' }
+                );
             }
         }
         return null;
@@ -961,8 +1006,17 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
                 body: JSON.stringify(payload),
                 signal: AbortSignal.timeout(15000)
             });
-        } catch {
-            throw new Error(`Unable to reach Supabase RPC "${name}"; check the network and SUPABASE_URL.`);
+        } catch (cause) {
+            const code = safeNetworkCode(cause);
+            throw diagnosticError(
+                `Unable to reach Supabase RPC "${name}"; check the network and SUPABASE_URL.`,
+                {
+                    operation: 'RPC',
+                    table: name,
+                    category: cause?.name === 'TimeoutError' ? 'timeout' : 'network',
+                    ...(code ? { code } : {})
+                }
+            );
         }
         if (!response.ok) {
             let detail = '';
@@ -976,14 +1030,29 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
             } catch {
                 // Preserve the HTTP status when PostgREST returns no JSON body.
             }
-            const error = new Error(`Supabase RPC ${name} failed (HTTP ${response.status}${detail}). Verify migration 004 and service_role function permissions.`);
+            const code = detail.match(/[A-Z0-9]+/)?.[0];
+            const error = diagnosticError(
+                `Supabase RPC ${name} failed (HTTP ${response.status}${detail}). Verify migration 004 and service_role function permissions.`,
+                {
+                    operation: 'RPC',
+                    table: name,
+                    category: code === '42501' || response.status === 401 || response.status === 403
+                        ? 'permissions'
+                        : 'rpc',
+                    httpStatus: response.status,
+                    ...(code ? { code } : {})
+                }
+            );
             if (databaseCode === '23505') error.status = 409;
             throw error;
         }
         try {
             return await response.json();
         } catch {
-            throw new Error(`Supabase RPC "${name}" returned an invalid response.`);
+            throw diagnosticError(
+                `Supabase RPC "${name}" returned an invalid response.`,
+                { operation: 'RPC', table: name, category: 'invalid_response' }
+            );
         }
     }
 
@@ -1071,6 +1140,10 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
         async load(initialState) {
             const current = await read();
             return current || initialState;
+        },
+        async healthCheck() {
+            await request('users', 'GET', '?select=id&limit=1');
+            return true;
         },
         save,
         merge,

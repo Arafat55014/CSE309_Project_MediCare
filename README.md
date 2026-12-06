@@ -109,6 +109,8 @@ Set `APP_BASE_URL=https://<your-deployment-domain>` when using a custom/stable d
 
 The integration smoke test exercises the Vercel function adapter, static output paths, authenticated API routes, and HTTPS QR base URL using isolated local storage. It does not deploy to Vercel or connect to a live Supabase project. The existing backend keeps an in-memory working model per function instance, so this academic app is not designed for high-concurrency or horizontally scaled production traffic.
 
+Use `GET https://<deployment-domain>/api/healthz` to inspect database readiness after deployment. The endpoint reports only initialization state, storage provider, connectivity, schema status, and sanitized operation/table/PostgREST error codes; it never returns credentials, user data, or patient records. A healthy response is HTTP 200; an unavailable or incompletely initialized database returns HTTP 503. Check Vercel Function Logs for the matching `medicare_database_startup_failed` event when initialization fails.
+
 ## Medicare dynamic QR demo wallet
 
 The Telemedicine checkout creates a new 5-minute QR for each appointment. The QR contains a cryptographically random, single-session token; only its SHA-256 hash is stored. The mobile page requires the patient's Medicare account and shows only the merchant, reference, fee, and virtual balance—never patient or medical details. The first wallet has BDT 5,000 of non-redeemable fictional credits. No deposits, withdrawals, real wallet numbers, PINs, passwords, OTPs, or real money are involved.

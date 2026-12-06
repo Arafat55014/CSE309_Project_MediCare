@@ -440,7 +440,20 @@ test('Supabase startup reports missing schema and service-role permissions witho
             && error.message.includes('supabase/setup.sql')
             && error.message.includes('schema cache')
             && !error.message.includes(env.SUPABASE_SERVICE_ROLE_KEY)
+            && error.databaseDiagnostic.operation === 'GET'
+            && error.databaseDiagnostic.table === 'users'
+            && error.databaseDiagnostic.code === 'PGRST205'
     );
+
+    const healthyStorage = createStorage({
+        env,
+        fetchImpl: async (url, options) => {
+            assert.match(url, /\/rest\/v1\/users\?select=id&limit=1$/);
+            assert.equal(options.method, 'GET');
+            return { ok: true, json: async () => [] };
+        }
+    });
+    assert.equal(await healthyStorage.healthCheck(), true);
 
     const permissionStorage = createStorage({
         env,

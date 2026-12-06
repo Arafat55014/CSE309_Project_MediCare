@@ -91,6 +91,10 @@ with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
         headers = {'Authorization': 'Bearer ' + token}
         doctors = requests.get(api_base + '/api?__api_path=doctors', headers=headers, timeout=10)
         assert doctors.ok and doctors.json()['doctors'], doctors.text
+        health = requests.get(api_base + '/api?__api_path=healthz', timeout=10)
+        assert health.ok and health.json()['status'] == 'ok', health.text
+        assert health.json()['database']['connectivity'] == 'local'
+        assert 'users' not in health.json() and 'patients' not in health.json()
 
         date = (datetime.date.today() + datetime.timedelta(days=8)).isoformat()
         checkout = requests.post(api_base + '/api/qr-payments', headers=headers, json={
@@ -104,5 +108,53 @@ with tempfile.TemporaryDirectory(prefix='medicare-vercel-') as temp:
         process.terminate()
         process.wait(timeout=10)
 
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', 0))
+    health_port = sock.getsockname()[1]
+
+failed_start_env = {
+    **os.environ,
+    'NODE_ENV': 'production',
+    'VERCEL': '1',
+    'DATABASE_PROVIDER': '',
+    'DATA_FILE': str(pathlib.Path(tempfile.gettempdir()) / 'medicare-vercel-health.json'),
+    'SUPABASE_URL': '',
+    'SUPABASE_SERVICE_ROLE_KEY': 'test-only-health-secret',
+    'PORT': str(health_port)
+}
+entrypoint = "const http=require('node:http');const handler=require('./api/index.js');http.createServer(handler).listen(Number(process.env.PORT),'127.0.0.1');"
+failed_process = subprocess.Popen(
+    ['node', '-e', entrypoint],
+    cwd=root,
+    env=failed_start_env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE
+)
+health_base = f'http://127.0.0.1:{health_port}'
+try:
+    for _ in range(100):
+        if failed_process.poll() is not None:
+            stdout, stderr = failed_process.communicate()
+            raise RuntimeError(stderr.decode(errors='replace') + stdout.decode(errors='replace'))
+        try:
+            failed_health = requests.get(
+                health_base + '/api?__api_path=healthz', timeout=0.5
+            )
+            break
+        except requests.RequestException:
+            time.sleep(0.1)
+    else:
+        raise RuntimeError('Vercel health endpoint did not start after a database configuration failure.')
+    assert failed_health.status_code == 503, failed_health.text
+    assert failed_health.json()['initialization']['status'] == 'failed'
+    assert failed_health.json()['initialization']['diagnostic']['reason'] == 'vercel_requires_supabase'
+    assert 'test-only-health-secret' not in failed_health.text
+finally:
+    failed_process.terminate()
+    _, failure_logs = failed_process.communicate(timeout=10)
+    assert 'medicare_database_startup_failed' in failure_logs.decode(errors='replace')
+    assert 'test-only-health-secret' not in failure_logs.decode(errors='replace')
+
 print('PASS Vercel static output: homepage, login, CSS, JS and mobile payment page')
 print('PASS Vercel /api/* rewrite: POST login, authenticated API routes and HTTPS QR base URL')
+print('PASS /api/healthz: readiness, Supabase connectivity and sanitized startup failure diagnostics')
