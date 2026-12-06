@@ -6,7 +6,7 @@ The backend uses service-role PostgREST requests and applies authorization in th
 
 1. Back up the project using Supabase's normal backup facilities.
 2. In SQL Editor, execute `migrations/001_backup_legacy_state.sql`. It copies the legacy JSONB row into `medicare_state_backup` without removing or changing `medicare_state`. If the legacy table does not exist, skip this step.
-3. If this is a fresh project or the existing project has only legacy JSONB storage, execute `setup.sql` for the complete relational schema. For an existing earlier relational schema, apply only the missing numbered migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, then `004_dynamic_qr_wallet.sql`. If 002 and 003 are already installed, apply only migration 004. Do not execute both `schema.sql` and `setup.sql`; they contain the same complete schema.
+3. If this is a fresh project or the existing project has only legacy JSONB storage, execute `setup.sql` for the complete relational schema. For an existing earlier relational schema, apply only the missing numbered migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, `004_dynamic_qr_wallet.sql`, then `005_persistent_auth.sql`. Do not execute both `schema.sql` and `setup.sql`; they contain the same complete schema.
 4. Configure the project-root `.env` using `.env.example`, then preview the remote migration:
 
    ```sh
@@ -27,6 +27,8 @@ If the project already has the previous 9.1 schema installed, apply `migrations/
 For an existing relational 9.1 database that has not yet been updated with virtual consultations, execute `migrations/003_virtual_consultation.sql` after the base schema (and after migration 002 when needed). It creates the consultation, event-history, and reminder-preference tables, adds the non-destructive `presentation_demo` flag to payment intents, enables RLS, and grants access only to `service_role`.
 
 For an existing project with migrations 002 and 003 already installed, execute `migrations/004_dynamic_qr_wallet.sql`. It adds payment-session, virtual-wallet, and transaction tables plus service-role-only security-definer RPCs. The payment RPC locks the session and wallet while validating ownership, expiry, server-stored fee, available balance, and payment state; a successful deduction, transaction record, and appointment confirmation commit together. It does not drop or truncate tables or modify existing appointment/payment rows. It enables RLS, restricts table access to `service_role`, and notifies PostgREST to reload its schema cache. After the migration, run `verify.sql` in the SQL Editor to inspect the consultation and QR-wallet tables, indexes, and RLS state.
+
+For an existing relational project with migrations 002–004 installed, execute `migrations/005_persistent_auth.sql`. It adds a service-role-only RPC that atomically creates a patient user, patient profile, and hashed bearer-session record. Authentication lookups and session validation then query the current `users` and `sessions` rows instead of relying on a Vercel instance's in-memory snapshot. The migration does not modify or delete existing users or sessions.
 
 Do not apply incremental migrations after the current complete `setup.sql`; a fresh project needs only `setup.sql`.
 

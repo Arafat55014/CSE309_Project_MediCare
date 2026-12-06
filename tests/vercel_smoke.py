@@ -22,6 +22,7 @@ assert (root / 'api' / 'index.js').is_file()
 assert json.loads((root / 'package.json').read_text())['dependencies']['qrcode']
 assert 'getApiBase() { return \'/api\'; }' in (root / 'frontend' / 'js' / 'api.js').read_text()
 assert 'apiFetch("/auth/login"' in (root / 'frontend' / 'login.html').read_text()
+assert "apiFetch('/auth/me')" in (root / 'frontend' / 'portal.html').read_text()
 
 
 class StaticHandler(http.server.SimpleHTTPRequestHandler):
@@ -181,8 +182,16 @@ recovery_env = {
 }
 recovery_entrypoint = """
 let userReadCount = 0;
+const remoteRows = new Map();
+const tableRows = table => {
+    if (!remoteRows.has(table)) remoteRows.set(table, []);
+    return remoteRows.get(table);
+};
 global.fetch = async (url, options) => {
-    if (new URL(url).pathname.endsWith('/users') && options.method === 'GET') {
+    const parsed = new URL(url);
+    const table = parsed.pathname.split('/').pop();
+    const query = parsed.searchParams;
+    if (table === 'users' && options.method === 'GET') {
         userReadCount += 1;
         if (userReadCount <= 2) {
             const error = new Error('simulated transient timeout');
@@ -190,9 +199,35 @@ global.fetch = async (url, options) => {
             throw error;
         }
     }
-    return options.method === 'GET'
-        ? new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })
-        : new Response(null, { status: 204 });
+    if (options.method === 'GET') {
+        let result = [...tableRows(table)];
+        for (const [column, filter] of query.entries()) {
+            if (['select', 'limit', 'offset'].includes(column)) continue;
+            const separator = filter.indexOf('.');
+            const operator = filter.slice(0, separator);
+            const value = filter.slice(separator + 1);
+            result = result.filter(row => {
+                if (operator === 'eq') return String(row[column]) === value;
+                if (operator === 'gt') return Date.parse(row[column]) > Date.parse(value);
+                return true;
+            });
+        }
+        const offset = Number(query.get('offset') || 0);
+        const limit = Number(query.get('limit') || 1000);
+        return new Response(JSON.stringify(result.slice(offset, offset + limit)), {
+            status: 200, headers: { 'Content-Type': 'application/json' }
+        });
+    }
+    if (options.method === 'POST') {
+        const target = tableRows(table);
+        const conflict = query.get('on_conflict') || 'id';
+        for (const item of JSON.parse(options.body || '[]')) {
+            const existing = target.find(row => row[conflict] === item[conflict]);
+            if (existing) Object.assign(existing, item);
+            else target.push(item);
+        }
+    }
+    return new Response(null, { status: 204 });
 };
 const http = require('node:http');
 const handler = require('./api/index.js');

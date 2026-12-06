@@ -1,1 +1,48 @@
-<!doctype html><html><head><meta charset="utf-8"><title>Medicare Portal</title></head><body><p>Opening your workspace…</p><script src="/js/api.js"></script><script src="/js/navigation.js"></script><script>const u=CityCareAPI.getUser();location.replace(u&&CityCareAPI.getToken()?MedicareNav.home(u.role):'/login.html');</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Medicare Portal</title>
+</head>
+<body>
+    <p id="portalStatus" role="status">Verifying your session…</p>
+    <script src="/js/api.js"></script>
+    <script src="/js/navigation.js"></script>
+    <script>
+        (async function openPortal() {
+            const api = CityCareAPI;
+            const token = api.getToken();
+            const status = document.getElementById('portalStatus');
+            if (!token) {
+                window.location.replace('/login.html');
+                return;
+            }
+
+            try {
+                const user = await api.apiFetch('/auth/me');
+                const destination = MedicareNav.home(user.role);
+                if (destination === '/login.html') {
+                    api.clearSession();
+                    window.location.replace('/login.html');
+                    return;
+                }
+                api.setSession(token, user);
+                window.location.replace(destination);
+            } catch (error) {
+                if (error.status === 401) {
+                    api.clearSession();
+                    window.location.replace('/login.html');
+                    return;
+                }
+                status.textContent = 'We could not verify your session right now. Your sign-in has been kept; retry when the service is available.';
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.textContent = 'Retry';
+                retry.addEventListener('click', () => window.location.reload());
+                status.after(retry);
+            }
+        })();
+    </script>
+</body>
+</html>

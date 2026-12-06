@@ -35,7 +35,7 @@ The backend automatically loads the repository-root `.env` when started from eit
 
 ### Existing Supabase database migration
 
-Do not remove the existing `medicare_state` table. First back up your project, then follow the matching path in [`supabase/migration_guide.md`](supabase/migration_guide.md). A fresh project uses only `setup.sql`; an existing relational 9.1 project applies any missing numbered migrations, ending with migration 004. Do not run `schema.sql` and `setup.sql` one after the other.
+Do not remove the existing `medicare_state` table. First back up your project, then follow the matching path in [`supabase/migration_guide.md`](supabase/migration_guide.md). A fresh project uses only `setup.sql`; an existing relational 9.1 project applies any missing numbered migrations, ending with migration 005. Do not run `schema.sql` and `setup.sql` one after the other.
 
 1. [`supabase/migrations/001_backup_legacy_state.sql`](supabase/migrations/001_backup_legacy_state.sql) to copy the legacy row to `medicare_state_backup` without changing `medicare_state`. Skip this step if the legacy table does not exist.
 2. [`supabase/setup.sql`](supabase/setup.sql) only when initializing a fresh project or when the existing tables already match this schema. For an existing older relational project, apply its missing incremental migrations instead of assuming `CREATE TABLE IF NOT EXISTS` upgrades old columns.
@@ -49,7 +49,7 @@ npm run migrate:supabase -- --source=supabase
 
 To migrate `backend/data.json` instead, use `--source=local`. The importer creates a timestamped backup before importing local data. It inserts missing records, rejects conflicting IDs, verifies imported records, and does not drop either legacy table. See [`supabase/migration_guide.md`](supabase/migration_guide.md) for rollback and relationship details. No migration is needed for a fresh Supabase project. After `setup.sql`, optionally run [`supabase/seed.sql`](supabase/seed.sql) to add fictional department names; it does not overwrite existing departments or create demo accounts.
 
-For an existing earlier 9.1 relational schema, apply the missing migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, then [`supabase/migrations/004_dynamic_qr_wallet.sql`](supabase/migrations/004_dynamic_qr_wallet.sql). If migrations 002 and 003 are already installed, run only migration 004. A fresh project needs only `setup.sql`, which contains all four migration outcomes.
+For an existing earlier 9.1 relational schema, apply the missing migrations in order: `002_daily_wellness_tracker.sql`, `003_virtual_consultation.sql`, [`supabase/migrations/004_dynamic_qr_wallet.sql`](supabase/migrations/004_dynamic_qr_wallet.sql), then [`supabase/migrations/005_persistent_auth.sql`](supabase/migrations/005_persistent_auth.sql). The latest migration adds an atomic patient-registration RPC; bearer sessions are hashed in the existing `sessions.token` column and verified directly against Supabase on protected requests. A fresh project needs only `setup.sql`, which contains all migration outcomes.
 
 ### Demo accounts
 

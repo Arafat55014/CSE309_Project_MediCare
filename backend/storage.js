@@ -1115,7 +1115,7 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
             }
             const code = detail.match(/[A-Z0-9]+/)?.[0];
             const error = diagnosticError(
-                `Supabase RPC ${name} failed (HTTP ${response.status}${detail}). Verify migration 004 and service_role function permissions.`,
+                `Supabase RPC ${name} failed (HTTP ${response.status}${detail}). Verify the required Supabase migration and service_role function permissions.`,
                 {
                     operation: 'RPC',
                     table: name,
@@ -1152,6 +1152,159 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
         lastRows = Object.fromEntries(results);
         if (TABLES.every(table => lastRows[table.name].length === 0)) return null;
         return fromRows(lastRows, {});
+    }
+
+    function filteredQuery(filters, select = '*') {
+        const params = new URLSearchParams({ select, limit: '1' });
+        for (const [column, value] of Object.entries(filters)) {
+            params.set(column, Array.isArray(value)
+                ? `${value[0]}.${value[1]}`
+                : `eq.${value}`);
+        }
+        return `?${params.toString()}`;
+    }
+
+    async function hydrateAuthUser(row) {
+        if (!row) return null;
+        const user = {
+            id: String(row.id),
+            username: row.username,
+            role: row.role,
+            fullName: row.full_name,
+            password: row.password_hash,
+            email: row.email || '',
+            phone: row.phone || ''
+        };
+        if (row.role === 'patient') {
+            const patients = await request(
+                'patients',
+                'GET',
+                filteredQuery({ user_id: row.id }, 'mrn,age,gender,blood_group,allergies')
+            );
+            const patient = patients[0];
+            if (patient) {
+                user.mrn = patient.mrn || '';
+                user.age = patient.age;
+                user.gender = patient.gender || '';
+                user.bloodGroup = patient.blood_group || '';
+                user.allergies = patient.allergies || '';
+            }
+        } else if (row.role === 'doctor') {
+            const doctors = await request(
+                'doctors',
+                'GET',
+                filteredQuery({ user_id: row.id }, 'id')
+            );
+            if (doctors[0]) user.doctorId = doctors[0].id;
+        }
+        return user;
+    }
+
+    async function findAuthUserByIdentifier(identifier, role) {
+        for (const column of ['username', 'email', 'phone']) {
+            const filters = { [column]: identifier };
+            if (role) filters.role = role;
+            const users = await request(
+                'users',
+                'GET',
+                filteredQuery(filters, 'id,username,role,full_name,password_hash,email,phone')
+            );
+            if (users[0]) return hydrateAuthUser(users[0]);
+        }
+        return null;
+    }
+
+    async function findAuthUserById(id) {
+        const users = await request(
+            'users',
+            'GET',
+            filteredQuery(
+                { id },
+                'id,username,role,full_name,password_hash,email,phone'
+            )
+        );
+        return hydrateAuthUser(users[0]);
+    }
+
+    async function findAuthSession(tokenHash, legacyToken = tokenHash) {
+        const readSession = async token => {
+            const rows = await request(
+                'sessions',
+                'GET',
+                filteredQuery({
+                    token,
+                    expires_at: ['gt', new Date().toISOString()]
+                }, 'token,user_id,expires_at')
+            );
+            if (!rows[0]) return null;
+            const expires = Date.parse(rows[0].expires_at);
+            return Number.isFinite(expires)
+                ? { token: rows[0].token, id: String(rows[0].user_id), expires }
+                : null;
+        };
+        return await readSession(tokenHash) || (
+            legacyToken !== tokenHash ? await readSession(legacyToken) : null
+        );
+    }
+
+    async function createAuthSession(tokenHash, userId, expiresAt) {
+        await request('sessions', 'POST', '?on_conflict=token', [{
+            token: tokenHash,
+            user_id: String(userId),
+            expires_at: expiresAt
+        }]);
+    }
+
+    async function deleteAuthSession(tokenHash, legacyToken = tokenHash) {
+        await request(
+            'sessions',
+            'DELETE',
+            `?token=eq.${encodeURIComponent(tokenHash)}`
+        );
+        if (legacyToken !== tokenHash) {
+            await request(
+                'sessions',
+                'DELETE',
+                `?token=eq.${encodeURIComponent(legacyToken)}`
+            );
+        }
+    }
+
+    async function deleteOtherAuthSessions(userId, keepToken) {
+        const params = new URLSearchParams({
+            user_id: `eq.${userId}`,
+            token: `neq.${keepToken}`
+        });
+        await request('sessions', 'DELETE', `?${params.toString()}`);
+    }
+
+    async function registerPatientAccount(account) {
+        const result = await rpc('register_patient_account', {
+            p_user_id: String(account.id),
+            p_username: account.username,
+            p_full_name: account.fullName,
+            p_password_hash: account.password,
+            p_email: account.email,
+            p_phone: account.phone || null,
+            p_mrn: account.mrn,
+            p_age: account.age ?? null,
+            p_gender: account.gender || null,
+            p_blood_group: account.bloodGroup || null,
+            p_allergies: account.allergies || null,
+            p_session_token: account.sessionToken,
+            p_session_expires_at: account.sessionExpiresAt
+        });
+        if (
+            result?.user_id !== String(account.id)
+            || result?.patient_user_id !== String(account.id)
+            || result?.session_created !== true
+        ) {
+            throw diagnosticError(
+                'Supabase did not confirm the patient account, profile, and session transaction.',
+                { operation: 'RPC', table: 'register_patient_account', category: 'invalid_response' }
+            );
+        }
+        return result;
     }
 
     async function save(state) {
@@ -1229,6 +1382,13 @@ function createStorage({ env = process.env, localFile, fetchImpl = globalThis.fe
             await request('users', 'GET', '?select=id&limit=1');
             return true;
         },
+        findAuthUserByIdentifier,
+        findAuthUserById,
+        findAuthSession,
+        createAuthSession,
+        deleteAuthSession,
+        deleteOtherAuthSessions,
+        registerPatientAccount,
         save,
         merge,
         rpc,

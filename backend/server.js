@@ -20,6 +20,7 @@ if(!Number.isInteger(configuredQrSessionDuration)||configuredQrSessionDuration<1
 const qrSessionDurationMs=configuredQrSessionDuration;
 let doctors=[['DOC-001','Dr. Sarah Ahmed','Medicine','sarah'],['DOC-002','Dr. Rahman','Cardiology','rahman'],['DOC-003','Dr. Hasan','Pediatrics','hasan'],['DOC-004','Dr. Nusrat Khan','Medicine','nusrat']].map(([id,full_name,department_name,username])=>({id,full_name,department_name,username,specialty:department_name,qualification:'MBBS',experience_years:5,consultationFee:department_name==='Cardiology'?800:500}));
 function hash(p,s=crypto.randomBytes(16).toString('hex')){return s+':'+crypto.scryptSync(p,s,64).toString('hex')}
+function hashAuthToken(token){return crypto.createHash('sha256').update(token).digest('hex')}
 function account(username,role,fullName,extra={}){return {username,role,fullName,id:crypto.randomUUID(),password:hash('Demo123!'),...extra}}
 const initialDb={users:[account('patient','patient','Demo Patient',{phone:'01700000000',email:'patient@example.test',mrn:'MRN-001'}),account('receptionist','receptionist','Demo Receptionist'),...doctors.map(d=>account(d.username,'doctor',d.full_name,{doctorId:d.id}))],visits:[],consultations:[],consultationEvents:[],consultationReminderPreferences:{},paymentSessions:[],demoWallets:[],demoWalletTransactions:[],health:{},wellness:{},symptoms:{},labs:{},wellnessReminders:{},reminders:{}};
 let db=null,sessions=new Map(),saveQueue=Promise.resolve(),saveFailure=null;
@@ -54,7 +55,31 @@ async function initializeDatabase(){
  await persist();await flushPersistence();
 }
 const publicUser=({password,...u})=>({...u,patientId:u.role==='patient'?u.id:null});
-function login(u){const token=crypto.randomBytes(32).toString('hex');sessions.set(token,{id:u.id,expires:Date.now()+8*3600000});db.sessions=Object.fromEntries(sessions);persist();return {token,user:publicUser(u)}}
+function rememberAuthUser(user){
+ const index=db.users.findIndex(item=>item.id===user.id);
+ if(index<0)db.users.push(user);
+ else db.users[index]={...db.users[index],...user};
+}
+function rememberAuthSession(key,userId,expires){
+ sessions.set(key,{id:userId,expires});
+ db.sessions=Object.fromEntries(sessions);
+}
+function authSessionResponse(user,token,expires,key){
+ rememberAuthUser(user);
+ rememberAuthSession(key,user.id,expires);
+ return {token,user:publicUser(user)};
+}
+async function login(user){
+ const token=crypto.randomBytes(32).toString('hex'),expires=Date.now()+8*3600000;
+ const key=storage.mode==='supabase'?hashAuthToken(token):token;
+ if(storage.mode==='supabase'){
+  await storage.createAuthSession(key,user.id,new Date(expires).toISOString());
+ }else{
+  rememberAuthSession(key,user.id,expires);
+  await persist();
+ }
+ return authSessionResponse(user,token,expires,key);
+}
 const fail=(status,message)=>{throw Object.assign(Error(message),{status})};
 function enrich(v,u){const x=db.users.find(p=>p.username===v.patientAccount);let out={...v};if(x&&u.role==='doctor'){for(const k of ['age','gender','phone','bloodGroup','allergies'])out[k]=x[k]??null;}if(u.role==='patient'&&v.prescriptionState==='Draft'){for(const k of ['diagnosis','prescribedMedicines','prescriptionComplaints','tests','advices','followup','prescribedBy','prescriptionDate'])delete out[k];}return out;}
 function notify(v,text){const patient=db.users.find(x=>x.username===v.patientAccount);if(patient)(db.notices[patient.id]||=[]).push({id:crypto.randomUUID(),text,at:new Date().toISOString(),read:false});}
@@ -528,9 +553,65 @@ async function resetQrWallet(userId,balance,admin){
 }
 function validSlot(date,time,doctorId,ignore,ignorePayment){return validDate(date)&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time||'')&&Date.parse(date+'T'+time+':00+06:00')>Date.now()&&(db.schedules[doctorId]?.[date]||slots).includes(time)&&db.availability[doctorId]!=='Unavailable'&&!db.visits.some(v=>v.uniqueId!==ignore&&v.doctorId===doctorId&&v.date===date&&v.startTime===time&&v.status!=='Cancelled')&&!db.paymentIntents.some(intent=>intent.id!==ignorePayment&&intent.status==='Pending'&&intent.expiresAt>Date.now()&&intent.doctorId===doctorId&&intent.date===date&&intent.startTime===time)}
 async function api(req,url){const p=url.pathname.slice(4), m=req.method,b=['POST','PUT','PATCH'].includes(m)?await body(req):{};if(p==='/bkash/callback'&&m==='GET')return handleBkashCallback(url);
-if(p==='/auth/login'&&m==='POST'){const ident=String(b.identifier||b.username||'').toLowerCase();const key=req.socket.remoteAddress+'|'+ident;const a=attempts.get(key);if(a&&a.until>Date.now()&&a.count>=10)fail(429,'Too many attempts; try later');const u=db.users.find(x=>[x.username,x.email,x.phone].includes(ident)&&(!b.role||x.role===b.role));if(!u||!passwordMatches(b.password,u.password,hash)){attempts.set(key,{count:a&&a.until>Date.now()?a.count+1:1,until:Date.now()+60000});fail(401,'Invalid login')}attempts.delete(key);return login(u)}
-if(p==='/auth/signup'&&m==='POST'){if(typeof b.fullName!=='string'||!b.fullName.trim()||typeof b.email!=='string'||!/^\S+@\S+\.\S+$/.test(b.email)||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Name, email and password (8 characters) required');const email=String(b.email).toLowerCase();if(db.users.some(u=>u.email===email||u.username===email||(phoneKey(b.phone)&&phoneKey(u.phone)===phoneKey(b.phone))))fail(409,'Account exists');const u=account(email,'patient',String(b.fullName),{...profileFields(b,'patient'),email,phone:phoneKey(b.phone),mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)});db.users.push(u);persist();return login(u)}
-const token=(req.headers.authorization||'').replace(/^Bearer /,'');const session=sessions.get(token),u=session&&session.expires>Date.now()&&db.users.find(x=>x.id===session.id);if(!u)fail(401,'Please sign in');
+if(p==='/auth/login'&&m==='POST'){
+ const ident=String(b.identifier||b.username||'').trim().toLowerCase();
+ const key=(req.socket?.remoteAddress||'unknown')+'|'+ident,a=attempts.get(key);
+ if(a&&a.until>Date.now()&&a.count>=10)fail(429,'Too many attempts; try later');
+ const u=storage.mode==='supabase'
+  ?await storage.findAuthUserByIdentifier(ident,b.role)
+  :db.users.find(x=>[x.username,x.email,x.phone].includes(ident)&&(!b.role||x.role===b.role));
+ if(!u||!passwordMatches(b.password,u.password,hash)){
+  attempts.set(key,{count:a&&a.until>Date.now()?a.count+1:1,until:Date.now()+60000});
+  fail(401,'Invalid login');
+ }
+ attempts.delete(key);
+ return login(u);
+}
+if(p==='/auth/signup'&&m==='POST'){
+ const fullName=typeof b.fullName==='string'?b.fullName.trim():'';
+ const email=typeof b.email==='string'?b.email.trim().toLowerCase():'';
+ if(!fullName||fullName.length>200||!/^\S+@\S+\.\S+$/.test(email)||email.length>254||typeof b.password!=='string'||b.password.length<8||b.password.length>128)fail(400,'Name, email and password (8 characters) required');
+ const profile=profileFields({...b,fullName},'patient'),phone=profile.phone||'';
+ if(storage.mode==='supabase'){
+  const existing=await storage.findAuthUserByIdentifier(email)
+   ||(phone?await storage.findAuthUserByIdentifier(phone):null);
+  if(existing)fail(409,'Account exists');
+ }else if(db.users.some(u=>u.email===email||u.username===email||(phoneKey(phone)&&phoneKey(u.phone)===phoneKey(phone)))){
+  fail(409,'Account exists');
+ }
+ const user=account(email,'patient',fullName,{
+  ...profile,email,phone:phone||null,mrn:'MRN-'+crypto.randomUUID().slice(0,8),password:hash(b.password)
+ });
+ if(storage.mode==='supabase'){
+  const token=crypto.randomBytes(32).toString('hex'),expires=Date.now()+8*3600000,key=hashAuthToken(token);
+  await storage.registerPatientAccount({
+   ...user,sessionToken:key,sessionExpiresAt:new Date(expires).toISOString()
+  });
+  return authSessionResponse(user,token,expires,key);
+ }
+ db.users.push(user);
+ await persist();
+ return login(user);
+}
+const authorization=String(req.headers.authorization||'').match(/^Bearer\s+([^\s]+)$/i);
+const token=authorization?.[1]||'',tokenHash=storage.mode==='supabase'?hashAuthToken(token):token;
+const session=token
+ ?storage.mode==='supabase'
+  ?await storage.findAuthSession(tokenHash,token)
+  :sessions.get(token)
+ :null;
+const tokenKey=storage.mode==='supabase'?(session?.token||tokenHash):token;
+const u=session&&session.expires>Date.now()
+ ?storage.mode==='supabase'
+  ?await storage.findAuthUserById(session.id)
+  :db.users.find(x=>x.id===session.id)
+ :null;
+if(!u)fail(401,'Please sign in');
+if(storage.mode==='supabase'){
+ rememberAuthUser(u);
+ rememberAuthSession(tokenKey,u.id,session.expires);
+}
+if(p==='/auth/me'&&m==='GET')return publicUser(u);
 const healthTrackerResponse=handleHealthTrackerApi({path:p,method:m,body:b,url,user:u,state:db,fail,persist,enrich});if(healthTrackerResponse!==undefined)return healthTrackerResponse;
 
 if(p==='/qr-payments'&&u.role==='patient'){
@@ -634,13 +715,33 @@ if(p==='/v4/import'&&u.role==='patient'&&m==='POST'){
  return {ok:true};
 }
 
-if(p==='/auth/logout'){sessions.delete(token);db.sessions=Object.fromEntries(sessions);persist();return {ok:true}}
+if(p==='/auth/logout'&&m==='POST'){
+ if(storage.mode==='supabase'){
+  await storage.deleteAuthSession(tokenHash,token);
+  sessions.delete(tokenHash);sessions.delete(token);db.sessions=Object.fromEntries(sessions);
+ }else{
+  sessions.delete(token);db.sessions=Object.fromEntries(sessions);await persist();
+ }
+ return {ok:true};
+}
 if(p==='/v8/admin'&&u.role!=='admin')fail(403,'Administrator access required');if(p==='/v8/admin'&&u.role==='admin'){if(m==='GET')return {doctors,patients:db.users.filter(x=>x.role==='patient').length,patientAccounts:db.users.filter(x=>x.role==='patient').map(patient=>({id:patient.id,fullName:patient.fullName,username:patient.username,walletBalance:Number(qrWalletForUser(patient.id)?.virtualBalance??5000)})),visits:db.visits.length,collection:db.visits.filter(x=>x.paymentStatus==='Paid').reduce((a,x)=>a+Number(x.amount||0),0)};if(m==='POST'){const name=String(b.name||'').trim(),specialty=String(b.specialty||'').trim(),username=String(b.username||'').trim().toLowerCase(),fee=Number(b.fee);if(!name||!specialty||!username||!Number.isFinite(fee)||fee<0||db.users.some(x=>x.username===username))fail(400,'Invalid doctor');const d={id:crypto.randomUUID(),full_name:name,department_name:specialty,specialty,username,consultationFee:fee};doctors.push(d);db.users.push(account(username,'doctor',name,{doctorId:d.id}));persist();return d;}if(m==='PATCH'){const d=doctors.find(x=>x.id===b.id),fee=Number(b.fee);if(!d||!Number.isFinite(fee)||fee<0)fail(400,'Invalid fee');d.consultationFee=fee;persist();return d;}}
 if(p==='/doctors'&&m==='GET')return {doctors:doctors.map(d=>({...d,availability:db.availability[d.id]||'Available'}))};
 if(p==='/slots'&&m==='GET'){const id=url.searchParams.get('doctorId'),date=url.searchParams.get('date');if(!doctors.some(d=>d.id===id))fail(400,'Unknown doctor');return {slots:slots.map(time=>({time,available:validSlot(date,time,id)}))};}
 if(p==='/profile'&&m==='GET')return publicUser(u);
 if(p==='/profile'&&m==='PATCH'){if(b.phone&&db.users.some(x=>x.id!==u.id&&phoneKey(x.phone)===phoneKey(b.phone)))fail(409,'Phone already registered');Object.assign(u,profileFields(b,u.role));persist();return publicUser(u)}
-if(p==='/v8/password'&&m==='PUT'){if(!passwordMatches(b.current,u.password,hash)||typeof b.next!=='string'||b.next.length<8||b.next.length>128)fail(400,'Check current password and new password length');u.password=hash(b.next);for(const [k,x] of sessions)if(x.id===u.id&&k!==token)sessions.delete(k);db.sessions=Object.fromEntries(sessions);persist();return {ok:true};}
+if(p==='/v8/password'&&m==='PUT'){
+ if(!passwordMatches(b.current,u.password,hash)||typeof b.next!=='string'||b.next.length<8||b.next.length>128)fail(400,'Check current password and new password length');
+ u.password=hash(b.next);
+ if(storage.mode==='supabase'){
+  await storage.deleteOtherAuthSessions(u.id,tokenKey);
+  for(const [key,session] of sessions)if(session.id===u.id&&key!==tokenKey)sessions.delete(key);
+ }else{
+  for(const [key,session] of sessions)if(session.id===u.id&&key!==token)sessions.delete(key);
+ }
+ db.sessions=Object.fromEntries(sessions);
+ await persist();
+ return {ok:true};
+}
 if(p==='/v8/notices'){const rows=db.notices[u.id]||=[];if(m==='PUT'){rows.forEach(x=>x.read=true);persist()}return rows;}
 if(p==='/v8/patient'&&m==='GET'&&u.role==='doctor'){
  const v=db.visits.find(x=>x.uniqueId===url.searchParams.get('visit')&&visible(x,u));
